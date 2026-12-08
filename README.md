@@ -22,6 +22,10 @@ Super Mario World about 46). Battery saves and save states work. Games with
 the Super FX, SA-1 or other expansion chips are not tested yet, and the
 Konsool is not tested.
 
+Release: [v0.1.0](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.1.0).
+In the Tanmatsu app repository: pull request
+[#256](https://github.com/Nicolai-Electronics/app-repository/pull/256).
+
 ## What you need
 
 Bring your own ROMs: the app has none. Put your `.sfc`, `.smc`, `.swc` or
