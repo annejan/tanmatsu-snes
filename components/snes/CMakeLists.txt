@@ -22,6 +22,7 @@ set(port_srcs
     port/sdlog.c
     port/snes_port.c
     port/snes_state.c
+    port/superfx_async.c
     port/usb_hid.c
 )
 
@@ -50,6 +51,11 @@ idf_component_register(
 # warnings from it.
 set_property(SOURCE ${core_srcs} port/snes_state.c APPEND PROPERTY COMPILE_OPTIONS
     "-w;-O2;-fno-strict-aliasing")
+
+# port/superfx_async.c runs the Super FX on core 1: the calls the core's other
+# files make into the GSU go through its wrappers.
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=S9xSuperFXExec,--wrap=FxFlushCache,--wrap=fx_dirtySCBR,--wrap=fx_updateRamBank,--wrap=FxReset")
 
 if(NOT SNES_RELEASE)
     # port/crashlog.c keeps the registers of a crash for the next run.

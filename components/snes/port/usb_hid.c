@@ -52,6 +52,12 @@ static void usb_hid_task(void* arg)
 
 void usb_hid_start(void)
 {
+    // The game list starts the host, and the game finds it running.
+    static bool launched = false;
+    if (launched) {
+        return;
+    }
+    launched = true;
     // badge_hid logs every report.
     esp_log_level_set("BADGE_HID_HOST", ESP_LOG_WARN);
     esp_log_level_set("BADGE_HID_DRIVER", ESP_LOG_ERROR);

@@ -18,6 +18,7 @@
 
 #include "snes_tanmatsu.h"
 #include "snes_state.h"
+#include "superfx_async.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -488,6 +489,7 @@ static void load_battery(void) {
 // Writes the battery RAM when it changed since the last write. Through a
 // temporary file, so a write that fails halfway leaves the old save.
 static void save_battery(void) {
+    superfx_async_wait();  // a Super FX game's battery RAM is the chip's work RAM
     const size_t size = battery_size();
     if (size == 0 || save_file[0] == '\0') {
         return;
@@ -666,6 +668,7 @@ static void leave(void) {
     // Writing the profile and the save takes seconds, without frames: the
     // stall watcher must not restart the badge in the middle of it.
     crashlog_pause(true);
+    superfx_async_wait();
     sdlog_flush();
     // The save first: it matters more than the profile. Each step logs and
     // flushes, to find where builds 4 and 5 stopped (profile.bin created at
@@ -704,9 +707,19 @@ static void emu_task(void* arg) {
     uint32_t     log_run        = 0;
     uint32_t     log_drawn      = 0;
     int64_t      busy_us        = 0;
+    int64_t      drawn_us       = 0;  // of busy_us, in the frames that were drawn
+    uint64_t     log_gsu_us     = superfx_async_busy_us();
     uint32_t     last_underruns = 0;
     uint32_t     since_save     = 0;
     uint32_t     skipped        = 0;
+    // The longest run of skipped frames before one is drawn anyway, from what
+    // a drawn and a skipped frame cost (running averages, in us). A Star Fox
+    // level: 42 ms drawn, 5 ms skipped (build 11). Drawing 1 frame in k fits
+    // the frame when (drawn + (k - 1) x skipped) / k <= the budget, which is
+    // a frame less 3 ms for the sound and the rest.
+    double       drawn_avg      = 8000;
+    double       skipped_avg    = 4000;
+    uint32_t     max_skip       = 3;
     uint32_t     log_consumed   = consumed;
 
     for (;;) {
@@ -721,9 +734,13 @@ static void emu_task(void* arg) {
             S9xSoftReset();
         }
 
-        // Draw this frame unless the sound is about to run dry. A game that
-        // cannot keep up at all still draws every fourth frame.
-        const bool draw         = (ring_fill() >= RING_LOW || skipped >= 3) && pick_screen();
+        // Draw this frame when the ring holds enough sound to cover what a
+        // drawn frame costs, on top of RING_LOW. A game that cannot keep up
+        // still draws one frame in max_skip + 1. (Build 12 drew whenever the
+        // ring was above RING_LOW: in Star Fox each such draw took 38 ms and
+        // emptied the ring again.)
+        const uint32_t draw_at  = RING_LOW + (uint32_t)(drawn_avg * out_rate / 1e6);
+        const bool     draw     = (ring_fill() >= draw_at || skipped >= max_skip) && pick_screen();
         skipped                 = draw ? 0 : skipped + 1;
         IPPU.RenderThisFrame    = draw;
         const int64_t t0        = esp_timer_get_time();
@@ -735,7 +752,26 @@ static void emu_task(void* arg) {
         if (draw) {
             present_frame();
         }
-        busy_us += esp_timer_get_time() - t0;
+        const int64_t took = esp_timer_get_time() - t0;
+        busy_us += took;
+        if (draw) {
+            drawn_us += took;
+            drawn_avg = drawn_avg * 0.9 + took * 0.1;
+        } else {
+            skipped_avg = skipped_avg * 0.9 + took * 0.1;
+        }
+        {
+            const double budget = 1e6 / fps - 3000;
+            uint32_t     k      = 4;  // draw 1 in k
+            if (skipped_avg < budget - 500) {
+                while (k < 8 && (drawn_avg + (k - 1) * skipped_avg) / k > budget) {
+                    k++;
+                }
+            } else {
+                k = 8;
+            }
+            max_skip = k - 1;
+        }
 
         due += out_rate / fps;
         const uint32_t n = (uint32_t)due;
@@ -762,6 +798,17 @@ static void emu_task(void* arg) {
                      busy_us / 1000.0 / (frames_run - log_run), (unsigned)(underruns - last_underruns),
                      (unsigned)ring_fill(), (taken - log_consumed) / secs);
             log_consumed = taken;
+            // Where the time goes: frames drawn against frames skipped, and
+            // the Super FX's share of core 1
+            const uint32_t run_n   = frames_run - log_run;
+            const uint32_t drawn_n = frames_drawn - log_drawn;
+            const uint64_t gsu_us  = superfx_async_busy_us();
+            ESP_LOGI(TAG, "  drawn frames %.2f ms, skipped %.2f ms, Super FX on core 1 %.0f%%, draws at least 1 in %u",
+                     drawn_n ? drawn_us / 1000.0 / drawn_n : 0.0,
+                     run_n > drawn_n ? (busy_us - drawn_us) / 1000.0 / (run_n - drawn_n) : 0.0,
+                     (gsu_us - log_gsu_us) / 1e4 / secs, (unsigned)(max_skip + 1));
+            log_gsu_us = gsu_us;
+            drawn_us   = 0;
             log_start      = now;
             log_run        = frames_run;
             log_drawn      = frames_drawn;
@@ -893,6 +940,9 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     S9xReset();
     if (!S9xInitDisplay() || !S9xInitGFX()) {
         return "The emulator could not start: display.";
+    }
+    if (Settings.SuperFX && !superfx_async_start()) {
+        ESP_LOGW(TAG, "The Super FX runs on the emulator's core: no task for it");
     }
     load_state();
     load_battery();

@@ -26,6 +26,7 @@
 #include "pax_text.h"
 #include "sdlog.h"
 #include "snes_tanmatsu.h"
+#include "usb_hid.h"
 
 static char const TAG[] = "main";
 
@@ -196,9 +197,36 @@ static int choose(const char* heading, char names[][NAME_MAX_LEN], int count) {
     vTaskDelay(pdMS_TO_TICKS(300));
     xQueueReset(queue);
 
+    // A USB gamepad works here too: the d-pad or the left stick moves (and
+    // repeats while held), any button starts the game.
+    uint32_t   pad_buttons = 0;
+    int        pad_dir     = 0;  // -1 up, 1 down
+    TickType_t pad_next    = 0;
     for (;;) {
         bsp_input_event_t event;
-        if (xQueueReceive(queue, &event, portMAX_DELAY) != pdTRUE) {
+        if (xQueueReceive(queue, &event, pdMS_TO_TICKS(20)) != pdTRUE) {
+            static usb_hid_pad_t pad;
+            usb_hid_poll_pad(&pad);  // keeps the last state when nothing changed
+            if (!pad.connected) {
+                pad_buttons = 0;
+                pad_dir     = 0;
+                continue;
+            }
+            const uint32_t pressed = pad.buttons.now & ~pad_buttons;
+            pad_buttons            = pad.buttons.now;
+            if (pressed != 0) {
+                return selected;
+            }
+            const int dir = ((pad.hat & USB_HID_HAT_UP) || pad.axis[1] < -16384)  ? -1
+                          : ((pad.hat & USB_HID_HAT_DOWN) || pad.axis[1] > 16384) ? 1
+                                                                                  : 0;
+            const TickType_t now = xTaskGetTickCount();
+            if (dir != 0 && (dir != pad_dir || (int32_t)(now - pad_next) >= 0)) {
+                pad_next = now + pdMS_TO_TICKS(dir != pad_dir ? 400 : 120);
+                selected = (selected + count + dir) % count;
+                show_list(heading, names, count, selected);
+            }
+            pad_dir = dir;
             continue;
         }
         // One key is several events. The navigation events have all the
@@ -316,6 +344,7 @@ void app_main(void) {
         return;
     }
 
+    usb_hid_start();
     const int rom = choose("Which game?", roms, rom_count);
     if (rom < 0) {
         leave();

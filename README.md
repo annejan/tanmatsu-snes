@@ -15,14 +15,14 @@ The core emulates the Super FX, SA-1, DSP-1, S-DD1, SPC7110, C4 and OBC1
 chips.
 
 Status: plays on the Tanmatsu. Tested with Donkey Kong Country, Super Mario
-Kart (Mode 7, DSP-1), Super Mario World and Zelda: A Link to the Past, with the
-keyboard and a Stadia controller. The games run at full speed (60 frames a
-second) with sound; heavy scenes show fewer frames (Mario Kart races about 36,
-Super Mario World about 46). Battery saves and save states work. Games with
-the Super FX, SA-1 or other expansion chips are not tested yet, and the
-Konsool is not tested.
+Kart (Mode 7, DSP-1), Super Mario World, Zelda: A Link to the Past, Star Fox and
+Yoshi's Island (Super FX), with the keyboard and a Stadia controller. The games
+run at full speed (60 frames a second) with sound. Heavy scenes show fewer
+frames: Mario Kart races about 36 a second, Star Fox levels 12 to 15 (the
+real Star Fox draws its 3D at 15 to 20). Battery saves and save states work.
+SA-1 games and the Konsool are not tested.
 
-Release: [v0.1.0](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.1.0).
+Release: [v0.2.0](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.2.0).
 In the Tanmatsu app repository: pull request
 [#256](https://github.com/Nicolai-Electronics/app-repository/pull/256).
 
@@ -59,7 +59,8 @@ pico-snesPlus's `.sav` format.
 A USB gamepad works too: the d-pad or the left stick, the face buttons by
 their place as on a SNES pad (bottom B, right A, left Y, top X), the shoulder
 buttons for L and R, and Select and Start. Tested with a Stadia controller.
-Sony pads (DualShock and DualSense) get their own numbering.
+Sony pads (DualShock and DualSense) get their own numbering. The pad also works in the
+game list: the d-pad moves, any button starts the game.
 
 ## Build and install
 
@@ -75,6 +76,21 @@ room. Never use `make flash` or esptool on the badge's serial port.
 
 `make build RELEASE=1` leaves out the log on the SD card (`/snes/log.txt`)
 and the crash report.
+
+## How it works
+
+- The emulator runs on core 0. The sound, the display and USB run on core 1.
+- The sound card's clock paces the game. Each frame's sound goes into a buffer;
+  the emulator waits while the buffer is full. When the buffer runs low, frames
+  are emulated without being drawn. How often a frame must still be drawn
+  follows from what a drawn and a skipped frame cost
+  (`components/snes/port/snes_port.c`, `emu_task()`).
+- snes9x draws straight into the buffers that the PPA scales onto the panel:
+  no copy (`port/display.c`).
+- The Super FX runs on core 1, in parallel with the main CPU
+  (`port/superfx_async.c`). The core is unchanged: the linker wraps its calls
+  into the chip.
+- Save states use the core's format, with a fixed loader (`port/snes_state.c`).
 
 ## Licence
 
