@@ -21,6 +21,7 @@ set(port_srcs
     port/profiler.c
     port/sdlog.c
     port/snes_port.c
+    port/snes_state.c
     port/usb_hid.c
 )
 
@@ -47,7 +48,7 @@ idf_component_register(
 # includes first (RIGHTSHIFT_IS_SAR, FAST_LSB_WORD_ACCESS, NO_ZERO_LUT, S-DD1,
 # SPC7110, -O2 and no strict aliasing as a pragma). The core is old C: no
 # warnings from it.
-set_property(SOURCE ${core_srcs} APPEND PROPERTY COMPILE_OPTIONS
+set_property(SOURCE ${core_srcs} port/snes_state.c APPEND PROPERTY COMPILE_OPTIONS
     "-w;-O2;-fno-strict-aliasing")
 
 if(NOT SNES_RELEASE)

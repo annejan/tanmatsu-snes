@@ -1,6 +1,6 @@
 {
   "name": "Super Nintendo",
-  "description": "Super Nintendo (SNES) emulator - snes9x from pico-snesPlus and Adafruit Retro_Metro. Bring your own ROMs - put your .sfc and .smc files in /snes on the SD card.",
+  "description": "Super Nintendo (SNES) emulator - snes9x from pico-snesPlus and Adafruit Retro_Metro. Bring your own ROMs - put your .sfc and .smc files in /snes on the SD card. Games go on where you left them. USB gamepads work.",
   "repository_url": "https://github.com/annejan/tanmatsu-snes",
   "categories": [
     "games"

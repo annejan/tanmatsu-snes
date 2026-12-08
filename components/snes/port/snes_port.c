@@ -17,6 +17,7 @@
 // the next frame runs without drawing.
 
 #include "snes_tanmatsu.h"
+#include "snes_state.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,7 @@
 #include "esp_pm.h"
 #include "esp_private/esp_clk.h"
 #include "esp_rom_crc.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -51,6 +53,7 @@
 #include "port_alloc.h"
 #include "ppu.h"
 #include "soundux.h"
+#include "snapshot.h"
 #include "spc7110.h"
 
 static char const TAG[] = "snes";
@@ -293,7 +296,12 @@ static uint32_t scancode_bit(uint32_t code) {
 static uint32_t keys_down;   // from the badge
 static uint32_t spaces_down; // the space bars, which come as navigation events
 static uint32_t usb_down;    // from a USB gamepad
-static bool     quit_asked;
+// What the player asked for: leave to the launcher (power button), leave to
+// the game list (Esc), or reset the game (F1)
+enum { QUIT_NONE, QUIT_TO_LAUNCHER, QUIT_TO_LIST };
+static volatile int  quit_asked;
+static bool          f1_down;      // F1 resets the game when held for RESET_FRAMES
+#define RESET_FRAMES 120             // 2 s: a reset throws away the game in play
 
 // A USB gamepad: the d-pad (or the left stick), and the buttons by their
 // place on the pad, as on a SNES pad: bottom B, right A, left Y, top X. HID
@@ -355,7 +363,14 @@ static void poll_input(void) {
             case INPUT_EVENT_TYPE_SCANCODE: {
                 const uint32_t code    = event.args_scancode.scancode;
                 const bool     release = (code & BSP_INPUT_SCANCODE_RELEASE_MODIFIER) != 0;
-                const uint32_t bit     = scancode_bit(code & ~(uint32_t)BSP_INPUT_SCANCODE_RELEASE_MODIFIER);
+                const uint32_t key     = code & ~(uint32_t)BSP_INPUT_SCANCODE_RELEASE_MODIFIER;
+                const uint32_t bit     = scancode_bit(key);
+                if (!release && key == BSP_INPUT_SCANCODE_ESC) {
+                    quit_asked = QUIT_TO_LIST;
+                }
+                if (key == BSP_INPUT_SCANCODE_F1) {
+                    f1_down = !release;
+                }
                 if (release) {
                     keys_down &= ~bit;
                 } else {
@@ -388,7 +403,7 @@ static void poll_input(void) {
             }
             case INPUT_EVENT_TYPE_ACTION:
                 if (event.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON && event.args_action.state) {
-                    quit_asked = true;
+                    quit_asked = QUIT_TO_LAUNCHER;
                 }
                 break;
             default: break;
@@ -510,6 +525,61 @@ static void save_battery(void) {
     ESP_LOGI(TAG, "Battery save written: %u bytes to %s", (unsigned)size, save_file);
 }
 
+// ---- Save states --------------------------------------------------------------
+
+// The whole machine, written at leave and read at start, so a game goes on
+// where it was left. snes9x's snapshot (core/snes_snapshot.c, from retro-go
+// by way of Retro_Metro) holds the CPU, PPU, DMA, APU, sound and the RAMs,
+// but none of the expansion chips' own state: for those carts a state would
+// come back broken, so they keep only their battery save. Retro_Metro's
+// rm_snes.c makes the same choice.
+static char state_file[192];
+
+static bool states_supported(void) {
+    return !(Settings.SA1 || Settings.SuperFX || Settings.SDD1 || Settings.SPC7110 || Settings.C4 ||
+             Settings.OBC1 || Settings.DSP1Master || Settings.SRTC);
+}
+
+static void save_state(void) {
+    if (state_file[0] == '\0' || !states_supported()) {
+        return;
+    }
+    char tmp[sizeof(state_file) + 4];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", state_file);
+    if (!S9xSaveState(tmp)) {
+        ESP_LOGE(TAG, "Writing %s failed", tmp);
+        remove(tmp);
+        return;
+    }
+    remove(state_file);  // FAT's rename does not overwrite
+    if (rename(tmp, state_file) != 0) {
+        ESP_LOGE(TAG, "Cannot rename %s", tmp);
+        return;
+    }
+    ESP_LOGI(TAG, "State saved to %s", state_file);
+}
+
+// After the state, the battery save is read again: it is never older than the
+// state (both are written at leave, the battery also every 30 s), and a crash
+// after an in-game save must not bring back the older battery RAM.
+static void load_state(void) {
+    if (state_file[0] == '\0' || !states_supported()) {
+        return;
+    }
+    FILE* f = fopen(state_file, "rb");
+    if (f == NULL) {
+        ESP_LOGI(TAG, "No state yet: %s", state_file);
+        return;
+    }
+    fclose(f);
+    if (!snes_state_load(state_file)) {
+        ESP_LOGE(TAG, "State %s could not be read: starting the game afresh", state_file);
+        S9xReset();
+        return;
+    }
+    ESP_LOGI(TAG, "State read from %s: the game goes on where it was left", state_file);
+}
+
 // ---- The machine ------------------------------------------------------------
 
 static uint8_t*     rom;
@@ -591,7 +661,8 @@ static void present_frame(void) {
 }
 
 static void leave(void) {
-    ESP_LOGI(TAG, "Leaving: %u frames run", (unsigned)frames_run);
+    const bool to_list = quit_asked == QUIT_TO_LIST;
+    ESP_LOGI(TAG, "Leaving to the %s: %u frames run", to_list ? "game list" : "launcher", (unsigned)frames_run);
     // Writing the profile and the save takes seconds, without frames: the
     // stall watcher must not restart the badge in the middle of it.
     crashlog_pause(true);
@@ -600,7 +671,8 @@ static void leave(void) {
     // flushes, to find where builds 4 and 5 stopped (profile.bin created at
     // 0 bytes, no save, no crash report).
     save_battery();
-    ESP_LOGI(TAG, "Leaving: battery saved, stopping the sound");
+    save_state();
+    ESP_LOGI(TAG, "Leaving: saved, stopping the sound");
     sdlog_flush();
     audio_stop();
     ESP_LOGI(TAG, "Leaving: sound stopped, stopping USB");
@@ -613,6 +685,11 @@ static void leave(void) {
 #endif
     ESP_LOGI(TAG, "Leaving: done");
     sdlog_stop();
+    if (to_list) {
+        // The launcher keeps this app in RTC memory as the one to start, so
+        // a restart comes back to it, at the game list.
+        esp_restart();
+    }
     bsp_device_restart_to_launcher();
     for (;;) {
         vTaskDelay(portMAX_DELAY);
@@ -634,8 +711,14 @@ static void emu_task(void* arg) {
 
     for (;;) {
         poll_input();
-        if (quit_asked) {
+        if (quit_asked != QUIT_NONE) {
             leave();
+        }
+        static uint32_t f1_frames;
+        f1_frames = f1_down ? f1_frames + 1 : 0;
+        if (f1_frames == RESET_FRAMES) {
+            ESP_LOGI(TAG, "Reset (F1 held 2 s)");
+            S9xSoftReset();
         }
 
         // Draw this frame unless the sound is about to run dry. A game that
@@ -780,6 +863,12 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
 #endif
     heap_caps_register_failed_alloc_callback(alloc_failed);
     snprintf(save_file, sizeof(save_file), "%s", save_path ? save_path : "");
+    // The state beside the battery save: <name>.sav and <name>.sst
+    state_file[0] = '\0';
+    const size_t save_len = strlen(save_file);
+    if (save_len > 4 && save_len < sizeof(state_file)) {
+        snprintf(state_file, sizeof(state_file), "%.*s.sst", (int)(save_len - 4), save_file);
+    }
 
     const char* err = load_rom(rom_path);
     if (err != NULL) {
@@ -805,6 +894,7 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     if (!S9xInitDisplay() || !S9xInitGFX()) {
         return "The emulator could not start: display.";
     }
+    load_state();
     load_battery();
     saved_crc = battery_size() ? battery_crc() : 0;
 
@@ -830,8 +920,15 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     Settings.SoundInputRate    = out_rate;
     S9xSetPlaybackRate(out_rate);
 
+    // This task runs on core 0 at priority 1, below the emulator. A game
+    // that needs the whole frame (Super Mario World, resumed from a state:
+    // 16.1 ms of 16.6) never lets it run again, and the USB host started
+    // 50 s late. So it goes above the emulator until the start is done.
+    const UBaseType_t priority = uxTaskPriorityGet(NULL);
+    vTaskPrioritySet(NULL, 6);
     // The emulator's stack in internal RAM: it is used all the time.
     if (xTaskCreatePinnedToCore(emu_task, "snes", 16384, NULL, 5, &emu_handle, 0) != pdPASS) {
+        vTaskPrioritySet(NULL, priority);
         return "The emulator task could not start.";
     }
     usb_hid_start();
@@ -840,11 +937,12 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     profiler_start(emu_handle, 0);
     xTaskCreatePinnedToCore(heartbeat_task, "snes-heartbeat", 3072, NULL, 2, NULL, 1);
 #endif
+    vTaskPrioritySet(NULL, priority);
     return NULL;
 }
 
 void snes_tanmatsu_quit(void) {
-    quit_asked = true;
+    quit_asked = QUIT_TO_LAUNCHER;
     for (;;) {
         vTaskDelay(portMAX_DELAY);
     }

@@ -14,14 +14,25 @@ layer (`components/snes/port/`) and the ROM picker (`main/`).
 The core emulates the Super FX, SA-1, DSP-1, S-DD1, SPC7110, C4 and OBC1
 chips.
 
-Status: plays on the Tanmatsu. Tested with Donkey Kong Country, Super Mario Kart
-(Mode 7, DSP-1) and Super Mario World, with the keyboard and a Stadia controller.
+Status: plays on the Tanmatsu. Tested with Donkey Kong Country, Super Mario
+Kart (Mode 7, DSP-1), Super Mario World and Zelda: A Link to the Past, with the
+keyboard and a Stadia controller. The games run at full speed (60 frames a
+second) with sound; heavy scenes show fewer frames (Mario Kart races about 36,
+Super Mario World about 46). Battery saves and save states work. Games with
+the Super FX, SA-1 or other expansion chips are not tested yet, and the
+Konsool is not tested.
 
 ## What you need
 
 Bring your own ROMs: the app has none. Put your `.sfc`, `.smc`, `.swc` or
-`.fig` files in the folder `/snes` on the SD card. Battery saves go to
-`/snes/saves`, in pico-snesPlus's `.sav` format.
+`.fig` files in the folder `/snes` on the SD card.
+
+A game goes on where you left it: leaving writes the whole machine to
+`/snes/saves/<name>.sst`, and the next start reads it back. Games with an
+expansion chip (Super FX, SA-1, DSP-1, S-DD1, SPC7110, C4, OBC1) are the
+exception: the save state does not hold the chip, so they start afresh. The
+game's own battery saves go to `/snes/saves/<name>.sav` for every game, in
+pico-snesPlus's `.sav` format.
 
 ## Keys
 
@@ -37,7 +48,9 @@ Bring your own ROMs: the app has none. Put your `.sfc`, `.smc`, `.swc` or
 | Enter | Start |
 | Backspace, Tab | Select |
 | Volume keys | Volume |
-| Power button | Save the battery RAM and leave |
+| Esc | Save, and back to the game list |
+| Power button | Save, and back to the launcher |
+| F1, held 2 seconds | Reset the game (the game in play is lost) |
 
 A USB gamepad works too: the d-pad or the left stick, the face buttons by
 their place as on a SNES pad (bottom B, right A, left Y, top X), the shoulder
