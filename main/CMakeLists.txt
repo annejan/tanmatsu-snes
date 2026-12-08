@@ -1,0 +1,13 @@
+idf_component_register(
+	SRCS
+		"main.c"
+	PRIV_REQUIRES
+		esp_lcd
+		fatfs
+		nvs_flash
+		badge-bsp
+		pax-gfx
+		snes
+	INCLUDE_DIRS
+		"."
+)

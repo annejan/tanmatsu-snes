@@ -1,0 +1,12 @@
+# Added to the device's sdkconfig for make build RELEASE=1: no log, no
+# console, silent reboot on a panic. Asserts stay (silent, as in the device
+# sdkconfig): some code does real work inside assert(), such as
+# wifi_settings_combine_key() in the wifi-manager component.
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+# CONFIG_LOG_DEFAULT_LEVEL_INFO is not set
+CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT=y
+CONFIG_ESP_CONSOLE_NONE=y
+# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+CONFIG_ESP_SYSTEM_PANIC_SILENT_REBOOT=y
+# CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT is not set
+# CONFIG_FREERTOS_USE_TRACE_FACILITY is not set

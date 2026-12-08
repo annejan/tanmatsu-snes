@@ -1,0 +1,75 @@
+version = 1
+
+# SNES for Tanmatsu. The emulator core is a git submodule
+# (components/snes/retro_metro, Adafruit Retro_Metro), which is REUSE
+# compliant on its own: its REUSE.toml and LICENSES folder cover it. The root
+# LICENSE file explains how the licences fit together.
+#
+# When more than one entry matches a file, the last one counts. So the
+# entries go from the whole to the part.
+
+# The app, its build glue and its metadata. The port's files in
+# components/snes/port carry their own SPDX headers.
+[[annotations]]
+path = [
+    "main/**",
+    "metadata/**",
+    "components/snes/CMakeLists.txt",
+    "components/snes/port/**",
+    "tools/**",
+    "README.md",
+    "REUSE.toml",
+    ".gitmodules",
+    ".github/**",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The licence text.
+[[annotations]]
+path = ["LICENSE", "metadata/LICENSE"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2007 Free Software Foundation, Inc.", "2026 Anne Jan Brouwer"]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The icons are original art, drawn by tools/mkicon.py.
+[[annotations]]
+path = "metadata/icon*.png"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Anne Jan Brouwer"
+SPDX-License-Identifier = "CC0-1.0"
+
+# ESP-IDF v6.0.2's PPA driver, with L8 blend input added
+# (components/esp_driver_ppa/src/ppa_blend.c), from tanmatsu-descent. Its
+# sources carry their own SPDX headers.
+[[annotations]]
+path = "components/esp_driver_ppa/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2023-2026 Espressif Systems (Shanghai) CO LTD"
+SPDX-License-Identifier = "Apache-2.0"
+
+# USB mice, gamepads and keyboards: konsool-HID's badge_hid, as in
+# tanmatsu-descent. Its sources carry their own SPDX headers.
+[[annotations]]
+path = "components/badge_hid/**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2025 Badge.Team"
+SPDX-License-Identifier = "MIT"
+
+# The build scaffolding comes from Nicolai Electronics' tanmatsu-template,
+# which is CC0-1.0.
+[[annotations]]
+path = [
+    "Makefile",
+    "CMakeLists.txt",
+    "esp_idf_project_configuration.json",
+    "dependencies.lock",
+    ".gitignore",
+    "partition_tables/**",
+    "sdkconfigs/**",
+    "main/idf_component.yml",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["2024 Nicolai Electronics", "2026 Anne Jan Brouwer"]
+SPDX-License-Identifier = "CC0-1.0"

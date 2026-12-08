@@ -1,0 +1,4 @@
+[submodule "components/snes/retro_metro"]
+	path = components/snes/retro_metro
+	url = https://github.com/adafruit/Adafruit_Retro_Metro.git
+	shallow = true

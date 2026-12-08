@@ -1,0 +1,60 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  reuse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      # The core is a submodule that is REUSE compliant on its own.
+      - uses: fsfe/reuse-action@v6
+        with:
+          args: lint
+
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.2
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [tanmatsu, konsool]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Build
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          # The release build: no log, crash report or other debugging aids.
+          make build DEVICE=${{ matrix.device }} RELEASE=1 IDF_PATH="$IDF_PATH" IDF_SOURCE="$IDF_PATH/export.sh"
+          cp build/${{ matrix.device }}-release/application.bin snes-${{ matrix.device }}.bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snes-${{ matrix.device }}
+          path: snes-${{ matrix.device }}.bin
+
+  # A tag like v0.1.0 makes a GitHub release with both binaries attached.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [reuse, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Attach binaries to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber snes-*.bin
