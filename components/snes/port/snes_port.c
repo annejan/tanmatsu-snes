@@ -838,16 +838,17 @@ static void alloc_failed(size_t size, uint32_t caps, const char* function) {
 
 #ifndef SNES_RELEASE
 // Every two seconds: is the emulator alive, and how much memory is left.
+// Free sizes only: heap_caps_get_largest_free_block() walks every block with
+// interrupts off (15-27 ms in tanmatsu-fallout), which delays the panel's
+// refresh interrupt and makes the screen blink light blue.
 static void heartbeat_task(void* arg) {
     (void)arg;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         ESP_LOGI(TAG,
-                 "alive: CPU %d MHz, internal %u free (largest %u), PSRAM %u free (largest %u), stack %u words left",
+                 "alive: CPU %d MHz, internal %u free, PSRAM %u free, stack %u words left",
                  esp_clk_cpu_freq() / 1000000, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
                  emu_handle ? (unsigned)uxTaskGetStackHighWaterMark(emu_handle) : 0u);
         sdlog_sync();
     }
