@@ -18,6 +18,7 @@ set(port_srcs
     port/audio.c
     port/crashlog.c
     port/display.c
+    port/panel_refresh.c
     port/profiler.c
     port/sdlog.c
     port/snes_port.c
@@ -56,6 +57,10 @@ set_property(SOURCE ${core_srcs} port/snes_state.c APPEND PROPERTY COMPILE_OPTIO
 # files make into the GSU go through its wrappers.
 target_link_libraries(${COMPONENT_LIB} INTERFACE
     "-Wl,--wrap=S9xSuperFXExec,--wrap=FxFlushCache,--wrap=fx_dirtySCBR,--wrap=fx_updateRamBank,--wrap=FxReset")
+
+# port/panel_refresh.c takes the panel's refresh signal for the flip: the
+# BSP's registration of the DPI callbacks goes through its wrapper.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_lcd_dpi_panel_register_event_callbacks")
 
 if(NOT SNES_RELEASE)
     # port/crashlog.c keeps the registers of a crash for the next run.

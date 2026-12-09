@@ -9,6 +9,11 @@
 /// this, and when it fails, the core runs them itself. See superfx_async.c.
 bool superfx_async_start(void);
 
+/// Jobs to the worker (true, the default) or on the caller's core (false).
+/// To measure what the second core costs: PSRAM is shared.
+void superfx_async_use(bool use);
+bool superfx_async_used(void);
+
 /// Microseconds spent in Super FX jobs so far, for the log
 uint64_t superfx_async_busy_us(void);
 

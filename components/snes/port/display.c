@@ -16,6 +16,7 @@
 // MIT licence), which worked out the no-copy path through esp_lcd_panel_dpi.c.
 
 #include "display.h"
+#include "panel_refresh.h"
 
 #include <math.h>
 #include <string.h>
@@ -65,9 +66,13 @@ static ppa_srm_rotation_angle_t ppa_rotation  = PPA_SRM_ROTATION_ANGLE_0;
 
 // Handing a buffer to the driver only makes the DSI switch to it when the
 // current refresh ends. Until then the old front buffer may still be scanned
-// out, so it is not written again until a full refresh (about 16.7 ms at
-// 60 Hz) has passed since the flip. A little more than one period is enough.
+// out, so it is not written again until the refresh on the new one has
+// started (panel_refresh.c: the driver's on_refresh_done). Without that
+// signal: until a full refresh (about 16.7 ms at 60 Hz) has passed since the
+// flip. The signal took DevilutionX from 33 to 40 pictures a second and the
+// Amiga port from 44 to 50.
 #define FLIP_SETTLE_US 16800
+#define FLIP_SIGNAL_MS 100  // at most, then the fixed wait
 static int64_t last_flip_us = 0;
 
 static size_t align_up(size_t value) {
@@ -297,9 +302,19 @@ static void present_now(const uint16_t* picture) {
     }
 
     if (panel_fb_back != NULL && last_flip_us != 0) {
-        int64_t wait = FLIP_SETTLE_US - (esp_timer_get_time() - last_flip_us);
-        if (wait > 0) {
-            sleep_us((uint32_t)wait);
+        // The refresh after the last flip: given already when it came while
+        // this task waited for a picture
+        const bool freed = panel_refresh_available() && panel_refresh_wait(FLIP_SIGNAL_MS);
+        if (!freed) {
+            static bool told;
+            if (panel_refresh_available() && !told) {
+                ESP_LOGW(TAG, "No refresh signal in %d ms: fixed flip wait", FLIP_SIGNAL_MS);
+                told = true;
+            }
+            int64_t wait = FLIP_SETTLE_US - (esp_timer_get_time() - last_flip_us);
+            if (wait > 0) {
+                sleep_us((uint32_t)wait);
+            }
         }
     }
 
@@ -353,6 +368,7 @@ static void present_now(const uint16_t* picture) {
     // A flip completes at once. A copy from the scratch buffer runs in the
     // background, and the next frame must not draw into it before it is done.
     bsp_display_wait(UINT32_MAX);
+    panel_refresh_clear();  // after the flip, not before: an older signal does not count
     last_flip_us = esp_timer_get_time();
 
     if (panel_fb_back != NULL) {

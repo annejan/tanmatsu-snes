@@ -372,6 +372,14 @@ static void poll_input(void) {
                 if (key == BSP_INPUT_SCANCODE_F1) {
                     f1_down = !release;
                 }
+#ifndef SNES_RELEASE
+                // F2: the Super FX on core 1 or on the emulator's core, to
+                // measure what sharing PSRAM between the cores costs
+                if (!release && key == BSP_INPUT_SCANCODE_F2 && Settings.SuperFX) {
+                    superfx_async_use(!superfx_async_used());
+                    ESP_LOGI(TAG, "F2: the Super FX now runs on %s", superfx_async_used() ? "core 1" : "core 0");
+                }
+#endif
                 if (release) {
                     keys_down &= ~bit;
                 } else {
@@ -803,10 +811,11 @@ static void emu_task(void* arg) {
             const uint32_t run_n   = frames_run - log_run;
             const uint32_t drawn_n = frames_drawn - log_drawn;
             const uint64_t gsu_us  = superfx_async_busy_us();
-            ESP_LOGI(TAG, "  drawn frames %.2f ms, skipped %.2f ms, Super FX on core 1 %.0f%%, draws at least 1 in %u",
+            ESP_LOGI(TAG, "  drawn frames %.2f ms, skipped %.2f ms, Super FX on core 1 %.0f%% (%s), draws at least 1 in %u",
                      drawn_n ? drawn_us / 1000.0 / drawn_n : 0.0,
                      run_n > drawn_n ? (busy_us - drawn_us) / 1000.0 / (run_n - drawn_n) : 0.0,
-                     (gsu_us - log_gsu_us) / 1e4 / secs, (unsigned)(max_skip + 1));
+                     (gsu_us - log_gsu_us) / 1e4 / secs, superfx_async_used() ? "on" : "off",
+                     (unsigned)(max_skip + 1));
             log_gsu_us = gsu_us;
             drawn_us   = 0;
             log_start      = now;

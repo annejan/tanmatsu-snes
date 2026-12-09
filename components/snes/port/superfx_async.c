@@ -55,7 +55,8 @@ void __real_fx_dirtySCBR(void);
 void __real_fx_updateRamBank(uint8_t Byte);
 void __real_FxReset(FxInit_s* psFxInfo);
 
-static bool          enabled;
+static bool          enabled;     // the worker exists
+static volatile bool on_worker = true;  // jobs go to it (F2 in debug builds switches)
 static volatile bool busy;      // a job is with the worker
 static volatile bool finished;  // a job ended, its IRQ not yet looked at
 static volatile uint64_t busy_us; // time spent in jobs, for the log
@@ -175,15 +176,20 @@ void superfx_async_wait(void) {
 }
 
 static bool async_for_this_game(void) {
-    return enabled && !(Settings.WinterGold && !Settings.StarfoxHack);
+    return enabled && on_worker && !(Settings.WinterGold && !Settings.StarfoxHack);
+}
+
+void superfx_async_use(bool use) {
+    superfx_async_wait();
+    on_worker = use;
+}
+
+bool superfx_async_used(void) {
+    return enabled && on_worker;
 }
 
 void __wrap_S9xSuperFXExec(void) {
     if (!Settings.SuperFX) {
-        return;
-    }
-    if (!async_for_this_game()) {
-        __real_S9xSuperFXExec();
         return;
     }
     if (__atomic_load_n(&busy, __ATOMIC_ACQUIRE)) {
@@ -194,6 +200,10 @@ void __wrap_S9xSuperFXExec(void) {
         if ((status & (FLG_G | FLG_IRQ)) == FLG_IRQ) {
             S9xSetIRQ(GSU_IRQ_SOURCE);
         }
+    }
+    if (!async_for_this_game()) {
+        __real_S9xSuperFXExec();
+        return;
     }
     if ((Memory.FillRAM[SFR] & FLG_G) && (Memory.FillRAM[SCMR] & 0x18) == 0x18) {
         __atomic_store_n(&busy, true, __ATOMIC_RELEASE);
