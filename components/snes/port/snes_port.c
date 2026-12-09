@@ -494,45 +494,126 @@ static void load_battery(void) {
     ESP_LOGI(TAG, "Battery save read: %u of %u bytes from %s", (unsigned)got, (unsigned)size, save_file);
 }
 
-// Writes the battery RAM when it changed since the last write. Through a
-// temporary file, so a write that fails halfway leaves the old save.
-static void save_battery(void) {
-    superfx_async_wait();  // a Super FX game's battery RAM is the chip's work RAM
-    const size_t size = battery_size();
-    if (size == 0 || save_file[0] == '\0') {
-        return;
-    }
-    const uint32_t crc = battery_crc();
-    if (crc == saved_crc) {
-        return;
-    }
+// Writes a save file through a temporary file, so a write that fails halfway
+// leaves the old save. `trailer` is the SPC7110 RTC trailer, or NULL.
+static bool write_battery(const uint8_t* ram, size_t size, const uint8_t* trailer) {
     mkdir(SNES_SAVE_DIR, 0777);
     char tmp[sizeof(save_file) + 4];
     snprintf(tmp, sizeof(tmp), "%s.tmp", save_file);
     FILE* f = fopen(tmp, "wb");
     if (f == NULL) {
         ESP_LOGE(TAG, "Cannot write %s", tmp);
-        return;
+        return false;
     }
-    bool ok = fwrite(Memory.SRAM, 1, size, f) == size;
-    if (Settings.SPC7110RTC) {
-        uint8_t t[RTC_TRAILER];
-        make_trailer(t);
-        ok = fwrite(t, 1, sizeof(t), f) == sizeof(t) && ok;
+    bool ok = fwrite(ram, 1, size, f) == size;
+    if (trailer != NULL) {
+        ok = fwrite(trailer, 1, RTC_TRAILER, f) == RTC_TRAILER && ok;
     }
     ok = fclose(f) == 0 && ok;
     if (!ok) {
         ESP_LOGE(TAG, "Writing %s failed", tmp);
         remove(tmp);
-        return;
+        return false;
     }
     remove(save_file);  // FAT's rename does not overwrite
     if (rename(tmp, save_file) != 0) {
         ESP_LOGE(TAG, "Cannot rename %s", tmp);
+        return false;
+    }
+    ESP_LOGI(TAG, "Battery save written: %u bytes to %s", (unsigned)size, save_file);
+    return true;
+}
+
+// The save task writes the 30 s saves, so the emulator does not wait for the
+// SD card. On the emulator's task a write of 32 KB emptied the sound ring
+// every time (4 underruns): a Super FX cart's battery RAM is the chip's work
+// RAM, which changes all the time, so Star Fox wrote every 30 s. The
+// emulator copies the battery RAM (microseconds) and hands the copy over.
+static uint8_t*          save_copy;         // battery RAM, then the RTC trailer
+static size_t            save_copy_size;
+static uint32_t          save_copy_crc;
+static bool              save_copy_trailer;
+static SemaphoreHandle_t save_idle;         // held while the save task writes
+static TaskHandle_t      save_task_handle;
+
+static void save_task(void* arg) {
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const int64_t t0 = esp_timer_get_time();
+        if (write_battery(save_copy, save_copy_size, save_copy_trailer ? save_copy + save_copy_size : NULL)) {
+            saved_crc = save_copy_crc;
+        }
+        ESP_LOGI(TAG, "Battery save took %lld ms on the save task", (esp_timer_get_time() - t0) / 1000);
+        xSemaphoreGive(save_idle);
+    }
+}
+
+static void save_task_start(void) {
+    const size_t size = battery_size();
+    if (size == 0 || save_task_handle != NULL) {
         return;
     }
-    saved_crc = crc;
-    ESP_LOGI(TAG, "Battery save written: %u bytes to %s", (unsigned)size, save_file);
+    save_copy = heap_caps_malloc(size + RTC_TRAILER, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    save_idle = xSemaphoreCreateBinary();
+    if (save_copy == NULL || save_idle == NULL) {
+        ESP_LOGW(TAG, "No save task: the 30 s saves are written by the emulator");
+        return;
+    }
+    xSemaphoreGive(save_idle);
+    // Core 1, above the Super FX worker (1): it mostly waits for the SD card
+    if (xTaskCreatePinnedToCore(save_task, "snes-save", 4096, NULL, 2, &save_task_handle, 1) != pdPASS) {
+        save_task_handle = NULL;
+        ESP_LOGW(TAG, "No save task: the 30 s saves are written by the emulator");
+    }
+}
+
+// Writes the battery RAM when it changed since the last write. In the
+// background: hands a copy to the save task, or skips this round while that
+// task still writes the last one. Otherwise (at leave): waits for the save
+// task, then writes here.
+static void save_battery(bool in_background) {
+    superfx_async_wait();  // a Super FX game's battery RAM is the chip's work RAM
+    const size_t size = battery_size();
+    if (size == 0 || save_file[0] == '\0') {
+        return;
+    }
+    if (in_background && save_task_handle != NULL) {
+        if (xSemaphoreTake(save_idle, 0) != pdTRUE) {
+            return;  // still writing the last one
+        }
+        memcpy(save_copy, Memory.SRAM, size);
+        uint32_t crc = esp_rom_crc32_le(0, save_copy, size);
+        save_copy_trailer = Settings.SPC7110RTC;
+        if (save_copy_trailer) {
+            make_trailer(save_copy + size);
+            crc = esp_rom_crc32_le(crc, save_copy + size, RTC_TRAILER);
+        }
+        if (crc == saved_crc) {
+            xSemaphoreGive(save_idle);
+            return;
+        }
+        save_copy_size = size;
+        save_copy_crc  = crc;
+        xTaskNotifyGive(save_task_handle);
+        return;
+    }
+    if (save_task_handle != NULL) {
+        xSemaphoreTake(save_idle, portMAX_DELAY);  // a write in progress ends first
+    }
+    const uint32_t crc = battery_crc();
+    if (crc != saved_crc) {
+        uint8_t t[RTC_TRAILER];
+        if (Settings.SPC7110RTC) {
+            make_trailer(t);
+        }
+        if (write_battery(Memory.SRAM, size, Settings.SPC7110RTC ? t : NULL)) {
+            saved_crc = crc;
+        }
+    }
+    if (save_task_handle != NULL) {
+        xSemaphoreGive(save_idle);
+    }
 }
 
 // ---- Save states --------------------------------------------------------------
@@ -681,7 +762,7 @@ static void leave(void) {
     // The save first: it matters more than the profile. Each step logs and
     // flushes, to find where builds 4 and 5 stopped (profile.bin created at
     // 0 bytes, no save, no crash report).
-    save_battery();
+    save_battery(false);
     save_state();
     ESP_LOGI(TAG, "Leaving: saved, stopping the sound");
     sdlog_flush();
@@ -790,7 +871,7 @@ static void emu_task(void* arg) {
         // The battery RAM, every 30 s when it changed
         if (++since_save >= 30 * 60) {
             since_save = 0;
-            save_battery();
+            save_battery(true);
         }
 
 #ifndef SNES_RELEASE
@@ -957,6 +1038,7 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     load_state();
     load_battery();
     saved_crc = battery_size() ? battery_crc() : 0;
+    save_task_start();
 
     const char* chip = Settings.SuperFX ? ", Super FX" : Settings.SA1 ? ", SA-1" : Settings.SDD1 ? ", S-DD1"
                      : Settings.SPC7110 ? ", SPC7110" : Settings.C4 ? ", C4" : Settings.OBC1 ? ", OBC1"
