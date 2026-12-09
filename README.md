@@ -22,9 +22,9 @@ frames: Mario Kart races about 36 a second, Star Fox levels 12 to 15 (the
 real Star Fox draws its 3D at 15 to 20). Battery saves and save states work.
 SA-1 games and the Konsool are not tested.
 
-Release: [v0.2.0](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.2.0).
-In the Tanmatsu app repository: pull request
-[#256](https://github.com/Nicolai-Electronics/app-repository/pull/256).
+Release: [v0.2.1](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.2.1).
+In the Tanmatsu app repository since pull request
+[#256](https://github.com/Nicolai-Electronics/app-repository/pull/256) (0.2.0).
 
 ## What you need
 
