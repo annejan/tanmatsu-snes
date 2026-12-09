@@ -16,11 +16,12 @@ chips.
 
 Status: plays on the Tanmatsu. Tested with Donkey Kong Country, Super Mario
 Kart (Mode 7, DSP-1), Super Mario World, Zelda: A Link to the Past, Star Fox and
-Yoshi's Island (Super FX), with the keyboard and a Stadia controller. The games
-run at full speed (60 frames a second) with sound. Heavy scenes show fewer
-frames: Mario Kart races about 36 a second, Star Fox levels 12 to 15 (the
-real Star Fox draws its 3D at 15 to 20). Battery saves and save states work.
-SA-1 games and the Konsool are not tested.
+Yoshi's Island (Super FX) and Kirby Super Star (SA-1), with the keyboard and a
+Stadia controller. The games run at full speed (60 frames a second) with sound.
+Heavy scenes show fewer frames: Mario Kart races about 36 a second, Kirby Super
+Star 24 to 60, Star Fox levels 12 to 15 (the real Star Fox draws its 3D at 15
+to 20). Battery saves work. Save states work too, except in games with an
+expansion chip (see below). The Konsool is not tested.
 
 Release: [v0.2.1](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.2.1).
 In the Tanmatsu app repository since pull request
