@@ -2,11 +2,11 @@ idf_component_register(
 	SRCS
 		"main.c"
 	PRIV_REQUIRES
-		esp_lcd
 		fatfs
 		nvs_flash
 		badge-bsp
-		pax-gfx
+		tpk_display
+		tpk_menu
 		snes
 	INCLUDE_DIRS
 		"."

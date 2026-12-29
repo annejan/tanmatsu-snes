@@ -3,8 +3,8 @@
 //
 // The SNES on the badge: the port functions the snes9x core calls
 // (port_alloc_*, S9xInitDisplay, S9xReadJoypad and stubs), and the machine
-// around it: the ROM, the frame loop, the picture, the sound, the keys and
-// the battery saves.
+// around it: the ROM, the frame loop, the picture, the sound, the keys, the
+// menu, the battery saves and the save states.
 //
 // The start-up order and the settings follow Retro_Metro's
 // src/machines/snes/rm_snes.c and pico-snesPlus's main.cpp (both
@@ -15,6 +15,12 @@
 // task (core 1) empties the ring into the codec at 32000 Hz, so the codec's
 // clock paces the game. When the ring runs low the emulator is behind, and
 // the next frame runs without drawing.
+//
+// The menu (the port kit's tpk_menu, with this app's rows in gamemenu.c)
+// runs on the emulator's task: while it shows, no frame runs, and the audio
+// task plays silence (soundring.c). What must not be lost goes to the card
+// the moment the menu opens, on the saver's task behind it: the power
+// button, held half a second more, cuts the power.
 
 #include "snes_tanmatsu.h"
 #include "snes_state.h"
@@ -24,13 +30,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "audio.h"
 #include "bsp/device.h"
 #include "bsp/input.h"
 #include "crashlog.h"
-#include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -41,8 +47,18 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "gamemenu.h"
+#include "input.h"
+#include "pages.h"
+#include "picshape.h"
 #include "profiler.h"
+#include "safefile.h"
 #include "sdlog.h"
+#include "soundring.h"
+#include "testplay.h"
+#include "toast.h"
+#include "tpk_display.h"
+#include "tpk_panel_refresh.h"
 #include "usb_hid.h"
 
 #include "rm_snes_config.h"
@@ -63,9 +79,12 @@ static char const TAG[] = "snes";
 
 // Two tiers: the hot working set (APU RAM, the memory map, the renderer's
 // state) in internal RAM when it fits, the rest in PSRAM.
+static unsigned hot_in_psram;  // blocks of the hot set that did not fit in internal RAM
+
 void* port_alloc_sram(size_t bytes) {
     void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (p == NULL) {
+        hot_in_psram++;
         ESP_LOGW(TAG, "%u bytes go to PSRAM: internal RAM %u free", (unsigned)bytes,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
         p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -124,7 +143,7 @@ static void use_screen(int i) {
 bool S9xInitDisplay(void) {
     for (int i = 0; i < SCREENS; i++) {
         // Aligned for the PPA, which reads them through the cache
-        screens[i] = (uint8_t*)display_alloc_buffer(SCREEN_BLOCK / 2, 1);
+        screens[i] = (uint8_t*)tpk_display_alloc_buffer(SCREEN_BLOCK / 2, 1);
         if (screens[i] == NULL) {
             return false;
         }
@@ -182,17 +201,13 @@ void S9xToggleSoundChannel(int32_t c) {
 
 // ---- Sound ------------------------------------------------------------------
 
-// Stereo frames. About 4 SNES frames of sound may wait in the ring: 70 ms.
-// With 600 as the low mark (build 2), a Mario Kart race ran the ring dry 45
-// times in 5 s: the audio task takes 512 frames at once.
-#define RING_FRAMES  4096
+// Stereo frames, in a ring (soundring.c). About 4 SNES frames of sound may
+// wait in it: 70 ms. With 600 as the low mark (build 2), a Mario Kart race
+// ran the ring dry 45 times in 5 s: the audio task takes 512 frames at once.
 #define RING_HIGH    2200  // the emulator waits above this
 #define RING_LOW     1100  // below this, the next frame is not drawn
 #define MIX_CHUNK    512   // the core mixes at most 660 stereo frames a call
 
-static int16_t           ring[RING_FRAMES * 2];  // internal RAM (.bss)
-static volatile uint32_t ring_head;              // written by the emulator
-static volatile uint32_t ring_tail;              // written by the audio task
 static SemaphoreHandle_t ring_space;
 static volatile uint32_t underruns;
 static volatile uint32_t consumed;  // stereo frames the codec took, for its real rate
@@ -204,35 +219,18 @@ static portMUX_TYPE      consumed_lock = portMUX_INITIALIZER_UNLOCKED;
 // high. So the rate is measured at the start, and the core mixes at that.
 static uint32_t out_rate = AUDIO_SAMPLE_RATE;
 
-static uint32_t ring_fill(void) {
-    return ring_head - ring_tail;
-}
-
+// The audio task asks for a block. While the menu shows the ring gives
+// silence and keeps what waits in it; the blocks go on, so the codec's
+// clock, and the count below, never stop.
 static void audio_fill(int16_t* samples, int frames) {
-    uint32_t tail = ring_tail;
-    uint32_t have = ring_head - tail;
-    int      i    = 0;
-    for (; i < frames && have > 0; i++, have--, tail++) {
-        const uint32_t at  = (tail % RING_FRAMES) * 2;
-        samples[i * 2]     = ring[at];
-        samples[i * 2 + 1] = ring[at + 1];
+    if (soundring_read(samples, frames)) {
+        underruns++;
     }
-    ring_tail = tail;
     const int64_t now = esp_timer_get_time();
     taskENTER_CRITICAL(&consumed_lock);
     consumed += (uint32_t)frames;
     consumed_us = now;
     taskEXIT_CRITICAL(&consumed_lock);
-    if (i < frames) {
-        // Behind: hold the last sample rather than click to zero.
-        const int16_t l = i > 0 ? samples[i * 2 - 2] : 0;
-        const int16_t r = i > 0 ? samples[i * 2 - 1] : 0;
-        for (; i < frames; i++) {
-            samples[i * 2]     = l;
-            samples[i * 2 + 1] = r;
-        }
-        underruns++;
-    }
     xSemaphoreGive(ring_space);
 }
 
@@ -244,185 +242,78 @@ static void mix_into_ring(uint32_t frames) {
     while (frames > 0) {
         const uint32_t n = frames < MIX_CHUNK ? frames : MIX_CHUNK;
         S9xMixSamples(mix, (int32_t)(n * 2));
-        while (ring_fill() + n > RING_HIGH) {
+        while (soundring_level() + n > RING_HIGH) {
             xSemaphoreTake(ring_space, pdMS_TO_TICKS(50));
         }
-        uint32_t head = ring_head;
-        for (uint32_t i = 0; i < n; i++, head++) {
-            const uint32_t at = (head % RING_FRAMES) * 2;
-            ring[at]          = mix[i * 2];
-            ring[at + 1]      = mix[i * 2 + 1];
-        }
-        ring_head = head;
+        soundring_write(mix, n);
         frames -= n;
     }
 }
 
+// The game stands still (the menu, a load): the speaker fades to silence in
+// 4 ms and stays there. Returns when it is silent: the audio task takes a
+// block every 16 ms.
+static void sound_pause(void) {
+    soundring_pause(true);
+    for (int i = 0; i < 20 && !soundring_silent(); i++) {
+        vTaskDelay(1);
+    }
+}
+
+// The game goes on. `fresh`: it is not the game that stood still (a load, a
+// restart), so the sound that waited is not its sound.
+static void sound_resume(bool fresh) {
+    if (fresh && soundring_silent()) {
+        soundring_drop();
+    }
+    soundring_pause(false);
+}
+
 // ---- Keys -------------------------------------------------------------------
 
-#define PAD_R      (1u << 4)
-#define PAD_L      (1u << 5)
-#define PAD_X      (1u << 6)
-#define PAD_A      (1u << 7)
-#define PAD_RIGHT  (1u << 8)
-#define PAD_LEFT   (1u << 9)
-#define PAD_DOWN   (1u << 10)
-#define PAD_UP     (1u << 11)
-#define PAD_START  (1u << 12)
-#define PAD_SELECT (1u << 13)
-#define PAD_Y      (1u << 14)
-#define PAD_B      (1u << 15)
+static bool f6_was_down;
 
-// The badge's keys, by scancode. Face buttons as on a SNES pad, laid out on
-// the keyboard: Y X on A S, B A on Z X.
-static uint32_t scancode_bit(uint32_t code) {
-    switch (code) {
-        case BSP_INPUT_SCANCODE_ESCAPED_GREY_UP: return PAD_UP;
-        case BSP_INPUT_SCANCODE_ESCAPED_GREY_DOWN: return PAD_DOWN;
-        case BSP_INPUT_SCANCODE_ESCAPED_GREY_LEFT: return PAD_LEFT;
-        case BSP_INPUT_SCANCODE_ESCAPED_GREY_RIGHT: return PAD_RIGHT;
-        case BSP_INPUT_SCANCODE_Z: return PAD_B;
-        case BSP_INPUT_SCANCODE_X: return PAD_A;
-        case BSP_INPUT_SCANCODE_A: return PAD_Y;
-        case BSP_INPUT_SCANCODE_S: return PAD_X;
-        case BSP_INPUT_SCANCODE_Q: return PAD_L;
-        case BSP_INPUT_SCANCODE_W: return PAD_R;
-        case BSP_INPUT_SCANCODE_ENTER: return PAD_START;
-        case BSP_INPUT_SCANCODE_BACKSPACE:
-        case BSP_INPUT_SCANCODE_TAB: return PAD_SELECT;
-        default: return 0;
-    }
-}
-
-static uint32_t keys_down;   // from the badge
-static uint32_t spaces_down; // the space bars, which come as navigation events
-static uint32_t usb_down;    // from a USB gamepad
-// What the player asked for: leave to the launcher (power button), leave to
-// the game list (Esc), or reset the game (F1)
-enum { QUIT_NONE, QUIT_TO_LAUNCHER, QUIT_TO_LIST };
-static volatile int  quit_asked;
-static bool          f1_down;      // F1 resets the game when held for RESET_FRAMES
-#define RESET_FRAMES 120             // 2 s: a reset throws away the game in play
-
-// A USB gamepad: the d-pad (or the left stick), and the buttons by their
-// place on the pad, as on a SNES pad: bottom B, right A, left Y, top X. HID
-// numbers buttons but does not name them; these numberings are konsool-HID's
-// (main/badge_hid_drivers.c, tested on a Stadia and a DualShock 4 clone).
-// Bit n is the pad's button n + 1.
-//
-// Standard (Linux / Android: Stadia, 8BitDo, Xbox-like): 0 A (bottom),
-// 1 B (right), 3 X (left), 4 Y (top), 6 L1, 7 R1, 10 Select, 11 Start.
-static const uint32_t standard_buttons[] = {
-    [0] = PAD_B, [1] = PAD_A, [3] = PAD_Y, [4] = PAD_X, [6] = PAD_L, [7] = PAD_R, [10] = PAD_SELECT, [11] = PAD_START,
-};
-// Sony (DualShock 4, DualSense, and DS4 clones by their descriptor): 0 Square (left), 1 Cross (bottom), 2 Circle
-// (right), 3 Triangle (top), 4 L1, 5 R1, 8 Share, 9 Options.
-static const uint32_t playstation_buttons[] = {
-    [0] = PAD_Y, [1] = PAD_B, [2] = PAD_A, [3] = PAD_X, [4] = PAD_L, [5] = PAD_R, [8] = PAD_SELECT, [9] = PAD_START,
-};
-// DualShock 3 (054C:0268): 0 Select, 3 Start, 10 L1, 11 R1, 12 Triangle,
-// 13 Circle, 14 Cross, 15 Square. Its d-pad (4-7) comes as directions.
-static const uint32_t dualshock3_buttons[] = {
-    [0] = PAD_SELECT, [3] = PAD_START, [10] = PAD_L, [11] = PAD_R,
-    [12] = PAD_X,     [13] = PAD_A,    [14] = PAD_B, [15] = PAD_Y,
-};
-
-static uint32_t pad_from_usb(const usb_hid_pad_t* pad) {
-    if (!pad->connected) {
-        return 0;
-    }
-    uint32_t bits = 0;
-    if ((pad->hat & USB_HID_HAT_UP) || pad->axis[1] < -16384) bits |= PAD_UP;
-    if ((pad->hat & USB_HID_HAT_DOWN) || pad->axis[1] > 16384) bits |= PAD_DOWN;
-    if ((pad->hat & USB_HID_HAT_LEFT) || pad->axis[0] < -16384) bits |= PAD_LEFT;
-    if ((pad->hat & USB_HID_HAT_RIGHT) || pad->axis[0] > 16384) bits |= PAD_RIGHT;
-    const uint32_t* names = standard_buttons;
-    size_t          count = sizeof(standard_buttons) / sizeof(standard_buttons[0]);
-    if (pad->vid == 0x054C && pad->pid == 0x0268) {
-        names = dualshock3_buttons;
-        count = sizeof(dualshock3_buttons) / sizeof(dualshock3_buttons[0]);
-    } else if (pad->vid == 0x054C || pad->ds4_shaped) {
-        names = playstation_buttons;
-        count = sizeof(playstation_buttons) / sizeof(playstation_buttons[0]);
-    }
-    for (size_t i = 0; i < count; i++) {
-        if (pad->buttons.now & (1u << i)) {
-            bits |= names[i];
-        }
-    }
-    return bits;
-}
-
-static void poll_input(void) {
+// Reads the keys, the gamepad and the mouse. Returns the EV_* (input.h)
+// that happened: the menu's keys and the app's own.
+static uint32_t poll_input(void) {
     static QueueHandle_t queue;
     if (queue == NULL) {
         bsp_input_get_queue(&queue);
     }
+    uint32_t          events = 0;
     bsp_input_event_t event;
     while (queue != NULL && xQueueReceive(queue, &event, 0) == pdTRUE) {
-        switch (event.type) {
-            case INPUT_EVENT_TYPE_SCANCODE: {
-                const uint32_t code    = event.args_scancode.scancode;
-                const bool     release = (code & BSP_INPUT_SCANCODE_RELEASE_MODIFIER) != 0;
-                const uint32_t key     = code & ~(uint32_t)BSP_INPUT_SCANCODE_RELEASE_MODIFIER;
-                const uint32_t bit     = scancode_bit(key);
-                if (!release && key == BSP_INPUT_SCANCODE_ESC) {
-                    quit_asked = QUIT_TO_LIST;
-                }
-                if (key == BSP_INPUT_SCANCODE_F1) {
-                    f1_down = !release;
-                }
+        events |= input_event(&event);
 #ifndef SNES_RELEASE
-                // F2: the Super FX on core 1 or on the emulator's core, to
-                // measure what sharing PSRAM between the cores costs
-                if (!release && key == BSP_INPUT_SCANCODE_F2 && Settings.SuperFX) {
+        // F6: the Super FX on core 1 or on the emulator's core, to measure
+        // what sharing PSRAM between the cores costs (F2 until 0.2.1, which
+        // is the save key now)
+        if (event.type == INPUT_EVENT_TYPE_SCANCODE) {
+            const uint32_t code = event.args_scancode.scancode;
+            const bool     down = (code & BSP_INPUT_SCANCODE_RELEASE_MODIFIER) == 0;
+            if ((code & ~(uint32_t)BSP_INPUT_SCANCODE_RELEASE_MODIFIER) == BSP_INPUT_SCANCODE_F6) {
+                if (down && !f6_was_down && Settings.SuperFX) {
                     superfx_async_use(!superfx_async_used());
-                    ESP_LOGI(TAG, "F2: the Super FX now runs on %s", superfx_async_used() ? "core 1" : "core 0");
+                    ESP_LOGI(TAG, "F6: the Super FX now runs on %s", superfx_async_used() ? "core 1" : "core 0");
                 }
-#endif
-                if (release) {
-                    keys_down &= ~bit;
-                } else {
-                    keys_down |= bit;
-                }
-                break;
+                f6_was_down = down;
             }
-            case INPUT_EVENT_TYPE_NAVIGATION: {
-                const bsp_input_event_args_navigation_t* nav = &event.args_navigation;
-                uint32_t                                 bit = 0;
-                switch (nav->key) {
-                    case BSP_INPUT_NAVIGATION_KEY_SPACE_L: bit = PAD_B; break;
-                    case BSP_INPUT_NAVIGATION_KEY_SPACE_M:
-                    case BSP_INPUT_NAVIGATION_KEY_SPACE_R: bit = PAD_A; break;
-                    case BSP_INPUT_NAVIGATION_KEY_VOLUME_UP:
-                    case BSP_INPUT_NAVIGATION_KEY_VOLUME_DOWN:
-                        if (nav->state) {
-                            audio_set_volume(audio_get_volume() +
-                                             (nav->key == BSP_INPUT_NAVIGATION_KEY_VOLUME_UP ? 5 : -5));
-                        }
-                        break;
-                    default: break;  // everything else also comes as a scancode
-                }
-                if (nav->state) {
-                    spaces_down |= bit;
-                } else {
-                    spaces_down &= ~bit;
-                }
-                break;
-            }
-            case INPUT_EVENT_TYPE_ACTION:
-                if (event.args_action.type == BSP_INPUT_ACTION_TYPE_POWER_BUTTON && event.args_action.state) {
-                    quit_asked = QUIT_TO_LAUNCHER;
-                }
-                break;
-            default: break;
         }
+#endif
     }
-    usb_hid_pad_t pad;
-    if (usb_hid_poll_pad(&pad)) {
-        usb_down = pad_from_usb(&pad);
-    }
-    pad_bits = keys_down | spaces_down | usb_down;
+    events   |= usb_hid_poll();
+    pad_bits  = input_pad();
+    return events;
+}
+
+// The menu closed, or a load is done: no key that was down for that is a key
+// of the game. The gamepad is read first, so that a button that chose a row
+// and is still down stays unseen until it was let go.
+static void forget_input(void) {
+    usb_hid_poll();
+    input_reset();
+    f6_was_down = false;
+    pad_bits    = 0;
 }
 
 // ---- Battery saves ----------------------------------------------------------
@@ -497,7 +388,7 @@ static void load_battery(void) {
 // Writes a save file through a temporary file, so a write that fails halfway
 // leaves the old save. `trailer` is the SPC7110 RTC trailer, or NULL.
 static bool write_battery(const uint8_t* ram, size_t size, const uint8_t* trailer) {
-    mkdir(SNES_SAVE_DIR, 0777);
+    mkdir(PAGES_SAVES, 0777);
     char tmp[sizeof(save_file) + 4];
     snprintf(tmp, sizeof(tmp), "%s.tmp", save_file);
     FILE* f = fopen(tmp, "wb");
@@ -524,151 +415,194 @@ static bool write_battery(const uint8_t* ram, size_t size, const uint8_t* traile
     return true;
 }
 
-// The save task writes the 30 s saves, so the emulator does not wait for the
-// SD card. On the emulator's task a write of 32 KB emptied the sound ring
-// every time (4 underruns): a Super FX cart's battery RAM is the chip's work
-// RAM, which changes all the time, so Star Fox wrote every 30 s. The
-// emulator copies the battery RAM (microseconds) and hands the copy over.
-static uint8_t*          save_copy;         // battery RAM, then the RTC trailer
-static size_t            save_copy_size;
-static uint32_t          save_copy_crc;
-static bool              save_copy_trailer;
-static SemaphoreHandle_t save_idle;         // held while the save task writes
-static TaskHandle_t      save_task_handle;
-
-static void save_task(void* arg) {
-    (void)arg;
-    for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        const int64_t t0 = esp_timer_get_time();
-        if (write_battery(save_copy, save_copy_size, save_copy_trailer ? save_copy + save_copy_size : NULL)) {
-            saved_crc = save_copy_crc;
-        }
-        ESP_LOGI(TAG, "Battery save took %lld ms on the save task", (esp_timer_get_time() - t0) / 1000);
-        xSemaphoreGive(save_idle);
-    }
-}
-
-static void save_task_start(void) {
-    const size_t size = battery_size();
-    if (size == 0 || save_task_handle != NULL) {
-        return;
-    }
-    save_copy = heap_caps_malloc(size + RTC_TRAILER, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    save_idle = xSemaphoreCreateBinary();
-    if (save_copy == NULL || save_idle == NULL) {
-        ESP_LOGW(TAG, "No save task: the 30 s saves are written by the emulator");
-        return;
-    }
-    xSemaphoreGive(save_idle);
-    // Core 1, above the Super FX worker (1): it mostly waits for the SD card
-    if (xTaskCreatePinnedToCore(save_task, "snes-save", 4096, NULL, 2, &save_task_handle, 1) != pdPASS) {
-        save_task_handle = NULL;
-        ESP_LOGW(TAG, "No save task: the 30 s saves are written by the emulator");
-    }
-}
-
-// Writes the battery RAM when it changed since the last write. In the
-// background: hands a copy to the save task, or skips this round while that
-// task still writes the last one. Otherwise (at leave): waits for the save
-// task, then writes here.
-static void save_battery(bool in_background) {
-    superfx_async_wait();  // a Super FX game's battery RAM is the chip's work RAM
-    const size_t size = battery_size();
-    if (size == 0 || save_file[0] == '\0') {
-        return;
-    }
-    if (in_background && save_task_handle != NULL) {
-        if (xSemaphoreTake(save_idle, 0) != pdTRUE) {
-            return;  // still writing the last one
-        }
-        memcpy(save_copy, Memory.SRAM, size);
-        uint32_t crc = esp_rom_crc32_le(0, save_copy, size);
-        save_copy_trailer = Settings.SPC7110RTC;
-        if (save_copy_trailer) {
-            make_trailer(save_copy + size);
-            crc = esp_rom_crc32_le(crc, save_copy + size, RTC_TRAILER);
-        }
-        if (crc == saved_crc) {
-            xSemaphoreGive(save_idle);
-            return;
-        }
-        save_copy_size = size;
-        save_copy_crc  = crc;
-        xTaskNotifyGive(save_task_handle);
-        return;
-    }
-    if (save_task_handle != NULL) {
-        xSemaphoreTake(save_idle, portMAX_DELAY);  // a write in progress ends first
-    }
-    const uint32_t crc = battery_crc();
-    if (crc != saved_crc) {
-        uint8_t t[RTC_TRAILER];
-        if (Settings.SPC7110RTC) {
-            make_trailer(t);
-        }
-        if (write_battery(Memory.SRAM, size, Settings.SPC7110RTC ? t : NULL)) {
-            saved_crc = crc;
-        }
-    }
-    if (save_task_handle != NULL) {
-        xSemaphoreGive(save_idle);
-    }
-}
-
 // ---- Save states --------------------------------------------------------------
 
-// The whole machine, written at leave and read at start, so a game goes on
-// where it was left. snes9x's snapshot (core/snes_snapshot.c, from retro-go
-// by way of Retro_Metro) holds the CPU, PPU, DMA, APU, sound and the RAMs,
-// but none of the expansion chips' own state: for those carts a state would
-// come back broken, so they keep only their battery save. Retro_Metro's
-// rm_snes.c makes the same choice.
-static char state_file[192];
+// The whole machine in one block, so a game goes on where it was left, and
+// so the player can save and load by hand. snes9x's snapshot
+// (core/snes_snapshot.c, from retro-go by way of Retro_Metro) holds the CPU,
+// PPU, DMA, APU, sound and the RAMs, but none of the expansion chips' own
+// state: for those carts a state would come back broken, so they keep only
+// their battery save. Retro_Metro's rm_snes.c makes the same choice.
+//
+// The files, in the saves folder beside <name>.sav:
+//   <name>.sst          where the game was left (written when the menu
+//                       opens and when the app leaves, read at the start)
+//   <name>.slot1.sst    to .slot4.sst: the player's own, by Save and Load
+// All in the format of version 0.2.1's <name>.sst (snes_state.c).
+#define STATE_PATH_LEN 192
+#define GAME_NAME_LEN  128
+
+static char     game_path[SETTINGS_PATH_LEN];  // the ROM's file
+static char     game_name[GAME_NAME_LEN];      // its name, without folders and ending
+static char     state_file[STATE_PATH_LEN];    // where the game was left
+static uint8_t* state_copy;                    // a state on its way to or from the card
+static size_t   state_room;
 
 static bool states_supported(void) {
     return !(Settings.SA1 || Settings.SuperFX || Settings.SDD1 || Settings.SPC7110 || Settings.C4 ||
              Settings.OBC1 || Settings.DSP1Master || Settings.SRTC);
 }
 
-static void save_state(void) {
-    if (state_file[0] == '\0' || !states_supported()) {
-        return;
-    }
-    char tmp[sizeof(state_file) + 4];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", state_file);
-    if (!S9xSaveState(tmp)) {
-        ESP_LOGE(TAG, "Writing %s failed", tmp);
-        remove(tmp);
-        return;
-    }
-    remove(state_file);  // FAT's rename does not overwrite
-    if (rename(tmp, state_file) != 0) {
-        ESP_LOGE(TAG, "Cannot rename %s", tmp);
-        return;
-    }
-    ESP_LOGI(TAG, "State saved to %s", state_file);
+static void slot_path(char* path, size_t size, int slot) {
+    snprintf(path, size, PAGES_SAVES "/%s.slot%d.sst", game_name, slot);
 }
 
-// After the state, the battery save is read again: it is never older than the
-// state (both are written at leave, the battery also every 30 s), and a crash
-// after an in-game save must not bring back the older battery RAM.
-static void load_state(void) {
-    if (state_file[0] == '\0' || !states_supported()) {
-        return;
+#ifdef SNES_TEST
+// A sum over the console's memory and its video memory: the same after a
+// load as at the save, and another one a few seconds of play later
+static uint32_t machine_sum(void) {
+    return esp_rom_crc32_le(esp_rom_crc32_le(0, Memory.RAM, 0x20000), Memory.VRAM, 0x10000);
+}
+#endif
+
+// ---- The saver ----------------------------------------------------------------
+
+// The saver's task writes to the card, so the emulator does not wait for
+// it. On the emulator's task a write of 32 KB emptied the sound ring every
+// time (4 underruns): a Super FX cart's battery RAM is the chip's work RAM,
+// which changes all the time, so Star Fox wrote every 30 s. The emulator
+// copies what must be written (microseconds for the battery RAM, a few
+// milliseconds for a state) and hands the copies over.
+static uint8_t*          save_copy;  // battery RAM, then the RTC trailer
+static SemaphoreHandle_t save_idle;  // held while the saver has a job
+static TaskHandle_t      save_task_handle;
+static struct {
+    bool       battery;
+    size_t     battery_bytes;
+    uint32_t   battery_crc;
+    bool       battery_trailer;
+    bool       state;
+    size_t     state_bytes;
+    char       state_path[STATE_PATH_LEN];
+    int        slot;  // 0: where the game was left
+    bool       choices;
+    settings_t choices_copy;
+} job;
+static volatile bool job_state_ok;  // the last state that the saver wrote got to the card
+static volatile int  slot_written;  // a slot saved by F2: its number when it is on the card, minus that when not
+
+static void save_task(void* arg) {
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const int64_t t0 = esp_timer_get_time();
+        if (job.battery &&
+            write_battery(save_copy, job.battery_bytes, job.battery_trailer ? save_copy + job.battery_bytes : NULL)) {
+            saved_crc = job.battery_crc;
+        }
+        const int64_t t1 = esp_timer_get_time();
+        if (job.state) {
+            job_state_ok = safefile_write(job.state_path, state_copy, job.state_bytes);
+            if (!job_state_ok) {
+                ESP_LOGE(TAG, "Writing %s failed", job.state_path);
+            }
+            if (job.slot != 0) {
+                slot_written = job_state_ok ? job.slot : -job.slot;
+            }
+        }
+        const int64_t t2 = esp_timer_get_time();
+        if (job.choices && !settings_save(&job.choices_copy, PAGES_CHOICES)) {
+            ESP_LOGW(TAG, "The choices were not written to %s", PAGES_CHOICES);
+        }
+        ESP_LOGI(TAG, "The saver: battery %s, state %s, choices %s, %lld ms", job.battery ? "written" : "-",
+                 job.state ? job.state_path : "-", job.choices ? "written" : "-", (esp_timer_get_time() - t0) / 1000);
+#ifdef SNES_TEST
+        testplay_record("the saver wrote: battery %s in %lld ms, state %s (%u bytes, %s) in %lld ms, choices %s",
+                        job.battery ? "yes" : "no", (long long)((t1 - t0) / 1000),
+                        job.state ? strrchr(job.state_path, '/') + 1 : "none", (unsigned)(job.state ? job.state_bytes : 0),
+                        !job.state ? "-" : job_state_ok ? "on the card" : "NOT WRITTEN", (long long)((t2 - t1) / 1000),
+                        job.choices ? "yes" : "no");
+#else
+        (void)t1, (void)t2;
+#endif
+        job.battery = job.state = job.choices = false;
+        xSemaphoreGive(save_idle);
     }
-    FILE* f = fopen(state_file, "rb");
-    if (f == NULL) {
-        ESP_LOGI(TAG, "No state yet: %s", state_file);
-        return;
+}
+
+// Memory for the copies, and the task. NULL, or why the game cannot start.
+static const char* saver_start(void) {
+    const size_t battery = battery_size();
+    if (battery != 0) {
+        save_copy = heap_caps_malloc(battery + RTC_TRAILER, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (save_copy == NULL) {
+            return "Not enough memory for the battery save.";
+        }
     }
-    fclose(f);
-    if (!snes_state_load(state_file)) {
-        ESP_LOGE(TAG, "State %s could not be read: starting the game afresh", state_file);
-        S9xReset();
-        return;
+    if (states_supported()) {
+        // The card's driver writes into this when a state is read: it starts
+        // on a cache line of 128 bytes and ends on one (see safefile.h)
+        state_room = (snes_state_bytes() + 127) & ~(size_t)127;
+        state_copy = heap_caps_aligned_alloc(128, state_room, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (state_copy == NULL) {
+            return "Not enough memory for the save states.";
+        }
     }
-    ESP_LOGI(TAG, "State read from %s: the game goes on where it was left", state_file);
+    save_idle = xSemaphoreCreateBinary();
+    if (save_idle == NULL) {
+        return "The saver could not start.";
+    }
+    xSemaphoreGive(save_idle);
+    // Core 1, above the Super FX worker (1): it mostly waits for the SD card
+    if (xTaskCreatePinnedToCore(save_task, "snes-save", 4096, NULL, 2, &save_task_handle, 1) != pdPASS) {
+        return "The saver could not start.";
+    }
+    return NULL;
+}
+
+// Waits until the saver has nothing on its way to the card
+static void saver_wait(void) {
+    xSemaphoreTake(save_idle, portMAX_DELAY);
+    xSemaphoreGive(save_idle);
+}
+
+typedef enum {
+    SAVE_IF_FREE,   // skip this round while the saver still writes the last one
+    SAVE_BEHIND,    // hand it over and go on
+    SAVE_AND_WAIT,  // return when it is on the card
+} save_how_t;
+
+// Writes what changed since it was written: the battery RAM and the player's
+// choices; and the game as it stands to `state_path` (NULL: no state; `slot`
+// 0 for where the game was left). False: with SAVE_AND_WAIT, the state did
+// not get to the card.
+static bool save_things(save_how_t how, const char* state_path, int slot) {
+    if (xSemaphoreTake(save_idle, how == SAVE_IF_FREE ? 0 : portMAX_DELAY) != pdTRUE) {
+        return true;  // still writing the last one
+    }
+    superfx_async_wait();  // a Super FX game's battery RAM is the chip's work RAM
+    const size_t size = battery_size();
+    if (size != 0 && save_file[0] != '\0') {
+        memcpy(save_copy, Memory.SRAM, size);
+        uint32_t crc        = esp_rom_crc32_le(0, save_copy, size);
+        job.battery_trailer = Settings.SPC7110RTC;
+        if (job.battery_trailer) {
+            make_trailer(save_copy + size);
+            crc = esp_rom_crc32_le(crc, save_copy + size, RTC_TRAILER);
+        }
+        job.battery       = crc != saved_crc;
+        job.battery_bytes = size;
+        job.battery_crc   = crc;
+    }
+    if (state_path != NULL && state_copy != NULL) {
+        job.state_bytes = snes_state_to_memory(state_copy, state_room);
+        job.state       = job.state_bytes != 0;
+        job.slot        = slot;
+        snprintf(job.state_path, sizeof(job.state_path), "%s", state_path);
+    }
+    job.choices = pages_settings_take(&job.choices_copy);
+    if (!job.battery && !job.state && !job.choices) {
+        xSemaphoreGive(save_idle);
+        return true;
+    }
+    const bool with_state = job.state;
+    job_state_ok          = false;
+    xTaskNotifyGive(save_task_handle);
+    if (how != SAVE_AND_WAIT) {
+        return true;
+    }
+    saver_wait();
+    return !with_state || job_state_ok;
 }
 
 // ---- The machine ------------------------------------------------------------
@@ -676,13 +610,122 @@ static void load_state(void) {
 static uint8_t*     rom;
 static size_t       rom_size;
 static int          screen_now;  // the screen block snes9x draws into
-static size_t       shown_w, shown_h, shown_stride;
 static TaskHandle_t emu_handle;
 
 // Frame counters for the log
 static uint32_t frames_run, frames_drawn;
 
-static void settings_defaults(void) {
+// The machine is not the one that ran a moment ago (a state was loaded, the
+// game was restarted): the sound that waits is not its sound, and its first
+// frame is not drawn. That frame mixes its colours in another way than the
+// frames after it, in two of nine games tried, as in version 0.2.1
+// (hosttest/compat.sh).
+static bool fresh_machine;
+
+// A line over the game's picture, for a second and a half
+#define TOAST_FRAMES 90
+static char toast_text[48];
+static int  toast_frames;
+
+static void toast(const char* text) {
+    snprintf(toast_text, sizeof(toast_text), "%s", text);
+    toast_frames = TOAST_FRAMES;
+}
+
+// Reads a state into the machine. 1: done. 0: no such file. -1: the file is
+// not a state (the machine is as it was).
+static int read_state(const char* path) {
+    const long got = safefile_read(path, state_copy, state_room);
+    if (got < 0) {
+        return 0;
+    }
+    return snes_state_from_memory(state_copy, (size_t)got) ? 1 : -1;
+}
+
+// Load, by the menu or by F3. NULL, or why not: a text that stays.
+static const char* load_slot(int slot) {
+    static char why[40];
+    if (!states_supported()) {
+        return "This game has no save states";
+    }
+    char path[STATE_PATH_LEN];
+    slot_path(path, sizeof(path), slot);
+    saver_wait();  // the copy's memory is the saver's while it writes
+    const int64_t t0  = esp_timer_get_time();
+    const int     got = read_state(path);
+    if (got == 0) {
+        snprintf(why, sizeof(why), "Slot %d is empty", slot);
+        return why;
+    }
+    if (got < 0) {
+        return "Not loaded: the file is not a save state";
+    }
+    // The battery RAM is the state's from here: a game that keeps work in
+    // it goes on with what it had. It goes to <name>.sav at the next save.
+    fresh_machine = true;
+    ESP_LOGI(TAG, "Slot %d loaded in %lld ms", slot, (esp_timer_get_time() - t0) / 1000);
+#ifdef SNES_TEST
+    testplay_record("loaded slot %d in %lld ms: machine sum %08x", slot,
+                    (long long)((esp_timer_get_time() - t0) / 1000), (unsigned)machine_sum());
+#endif
+    return NULL;
+}
+
+// Save, by the menu: returns when the state is on the card
+static const char* save_slot(int slot) {
+    if (!states_supported()) {
+        return "This game has no save states";
+    }
+    char path[STATE_PATH_LEN];
+    slot_path(path, sizeof(path), slot);
+    const int64_t t0 = esp_timer_get_time();
+    if (!save_things(SAVE_AND_WAIT, path, slot)) {
+        slot_written = 0;
+        return "Not saved: the card did not take it";
+    }
+    slot_written = 0;  // the menu says so itself
+    ESP_LOGI(TAG, "Slot %d saved in %lld ms", slot, (esp_timer_get_time() - t0) / 1000);
+#ifdef SNES_TEST
+    testplay_record("saved slot %d in %lld ms: machine sum %08x", slot, (long long)((esp_timer_get_time() - t0) / 1000),
+                    (unsigned)machine_sum());
+#endif
+    return NULL;
+}
+
+// A day and a time as a slot's row shows it. False: the clock was not set
+// then, so the time means nothing.
+static bool when_text(time_t t, char* text, size_t size) {
+    static const char* const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    struct tm                tm;
+    if (t < 1735689600 || localtime_r(&t, &tm) == NULL) {  // before 2025
+        return false;
+    }
+    snprintf(text, size, "%d %s %02d:%02d", tm.tm_mday, months[tm.tm_mon % 12], tm.tm_hour, tm.tm_min);
+    return true;
+}
+
+static bool menu_slot(int slot, char* text, size_t size) {
+    char   path[STATE_PATH_LEN];
+    time_t when;
+    slot_path(path, sizeof(path), slot);
+    if (!safefile_when(path, &when)) {
+        return false;
+    }
+    if (!when_text(when, text, size)) {
+        snprintf(text, size, "saved");
+    }
+    return true;
+}
+
+// An option changed in the menu, or by a key: do it. The picture's shape is
+// read at each frame (show_picture()).
+static void menu_changed(void) {
+    audio_set_volume(pages_settings()->volume);
+    pages_settings_changed();
+}
+
+static void core_defaults(void) {
     memset(&Settings, 0, sizeof(Settings));
     Settings.CyclesPercentage  = 100;
     Settings.H_Max             = SNES_CYCLES_PER_SCANLINE;
@@ -707,13 +750,30 @@ static void settings_defaults(void) {
 static bool pick_screen(void) {
     for (int k = 0; k < SCREENS; k++) {
         const int i = (screen_now + 1 + k) % SCREENS;
-        if (!display_picture_busy(screen_picture(i))) {
+        if (!tpk_display_picture_busy(screen_picture(i))) {
             screen_now = i;
             use_screen(i);
             return true;
         }
     }
     return false;
+}
+
+// The game's picture that went to the panel last: the menu's pictures take
+// its place while the menu shows, and it comes back when the menu closes
+static const uint16_t* shown_picture;
+static size_t          shown_w, shown_h, shown_stride;
+
+// Offers a picture of the game to the panel, in the shape of Options, Picture
+static void show_picture(const uint16_t* picture, size_t w, size_t h, size_t stride) {
+    const picshape_t shape = picshape_for(pages_settings()->picture, (int)w, (int)h);
+    tpk_display_set_pixel_aspect(shape.aspect);
+    tpk_display_set_max_scale(shape.max_scale);
+    tpk_display_present_async_sized(picture, w, h, stride);
+    shown_picture = picture;
+    shown_w       = w;
+    shown_h       = h;
+    shown_stride  = stride;
 }
 
 // Hands the frame snes9x drew to the display task, which scales it onto the
@@ -737,49 +797,70 @@ static void present_frame(void) {
         }
         w = 256;
     }
-    if ((size_t)w != shown_w || (size_t)h != shown_h || stride != shown_stride) {
-        display_present_wait();
-        if (display_set_picture_size((size_t)w, (size_t)h) != ESP_OK ||
-            display_set_picture_stride(stride) != ESP_OK) {
-            return;
-        }
-        shown_w      = (size_t)w;
-        shown_h      = (size_t)h;
-        shown_stride = stride;
+    if (toast_frames > 0) {
+        // Over the finished frame: the core draws every frame anew
+        toast_draw(picture, (int)stride, w, h, toast_text);
     }
-    display_present_async(picture);
+    show_picture(picture, (size_t)w, (size_t)h, stride);
     frames_drawn++;
 }
 
-static void leave(void) {
-    const bool to_list = quit_asked == QUIT_TO_LIST;
-    ESP_LOGI(TAG, "Leaving to the %s: %u frames run", to_list ? "game list" : "launcher", (unsigned)frames_run);
+typedef enum {
+    LEAVE_TO_LAUNCHER,
+    LEAVE_TO_OTHER,  // start the app again, with the game of game_path
+    LEAVE_TO_LIST,   // start the app again, at its list (only the test build asks for it)
+} leave_t;
+
+static void leave(leave_t where) {
+    ESP_LOGI(TAG, "Leaving to %s: %u frames run",
+             where == LEAVE_TO_OTHER ? "another game" : where == LEAVE_TO_LIST ? "the list" : "the launcher",
+             (unsigned)frames_run);
     // Writing the profile and the save takes seconds, without frames: the
     // stall watcher must not restart the badge in the middle of it.
     crashlog_pause(true);
+    sound_pause();
     superfx_async_wait();
     sdlog_flush();
-    // The save first: it matters more than the profile. Each step logs and
+    if (where == LEAVE_TO_OTHER) {
+        // The app starts again and goes straight to the game: the list was
+        // on the panel a moment ago. The core is started once in a run of
+        // the app: it has no way back from LoadROM().
+        settings_t* all = pages_settings();
+        snprintf(all->game, sizeof(all->game), "%s", game_path);
+        all->start = true;
+        pages_settings_changed();
+    }
+#ifdef SNES_TEST
+    // (the menu runs on this task: its stack is the menu's too)
+    testplay_record("leaving: machine sum %08x; the emulator's task: least free stack %u bytes", (unsigned)machine_sum(),
+                    (unsigned)uxTaskGetStackHighWaterMark(NULL));
+#endif
+    // The saves first: they matter more than the profile. Each step logs and
     // flushes, to find where builds 4 and 5 stopped (profile.bin created at
     // 0 bytes, no save, no crash report).
-    save_battery(false);
-    save_state();
-    ESP_LOGI(TAG, "Leaving: saved, stopping the sound");
+    const bool saved = save_things(SAVE_AND_WAIT, states_supported() ? state_file : NULL, 0);
+    ESP_LOGI(TAG, "Leaving: %s, stopping the sound", saved ? "saved" : "the state was not written");
     sdlog_flush();
     audio_stop();
+    if (!tpk_display_present_wait_ms(500)) {
+        ESP_LOGW(TAG, "The last picture did not finish in 500 ms");
+    }
     ESP_LOGI(TAG, "Leaving: sound stopped, stopping USB");
     sdlog_flush();
     usb_hid_stop();
 #ifndef SNES_RELEASE
     ESP_LOGI(TAG, "Leaving: USB stopped, writing the profile");
     sdlog_flush();
-    profiler_stop(SNES_DATA_DIR "/profile.bin");
+    profiler_stop(PAGES_DATA "/profile.bin");
 #endif
     ESP_LOGI(TAG, "Leaving: done");
     sdlog_stop();
-    if (to_list) {
+    testplay_leaving(where == LEAVE_TO_OTHER  ? "start again, as Other game does"
+                     : where == LEAVE_TO_LIST ? "start again, at the list"
+                                              : "the launcher");
+    if (where != LEAVE_TO_LAUNCHER) {
         // The launcher keeps this app in RTC memory as the one to start, so
-        // a restart comes back to it, at the game list.
+        // a restart comes back to it.
         esp_restart();
     }
     bsp_device_restart_to_launcher();
@@ -788,19 +869,124 @@ static void leave(void) {
     }
 }
 
+// The game from its beginning. The battery RAM stays as it is: that is what
+// the cartridge keeps when the console is switched off and on.
+static void restart_game(void) {
+    saver_wait();
+    superfx_async_wait();
+    S9xReset();
+    // Where the game was left is its beginning now. It goes from the card
+    // here, not when the app leaves: the power may be gone before that.
+    if (states_supported()) {
+        safefile_remove(state_file);
+    }
+    fresh_machine = true;
+    ESP_LOGI(TAG, "Restart: the game runs from its beginning");
+#ifdef SNES_TEST
+    testplay_record("restarted: machine sum %08x", (unsigned)machine_sum());
+#endif
+}
+
+#ifdef SNES_TEST
+// What the panel and the sound did since the last call, for the test's record
+static void record_span(const char* what) {
+    static uint32_t run_before, drawn_before, underruns_before;
+    tpk_panel_refresh_stats_t r;
+    testplay_refreshes(&r);  // without the seconds in which a picture went to the card
+    uint32_t pages, page_us;
+    pages_stats(&pages, &page_us, true);
+    testplay_record("%s: refreshes %u, late %u, longest gap %u us, shortest %u us, mean %u us; frames run %u, drawn %u; "
+                    "sound underruns %u, ring holds %u; menu pictures %u, slowest %u us; machine sum %08x",
+                    what, (unsigned)r.refreshes, (unsigned)r.late, (unsigned)r.longest_us, (unsigned)r.shortest_us,
+                    (unsigned)(r.refreshes != 0 ? r.sum_us / r.refreshes : 0), (unsigned)(frames_run - run_before),
+                    (unsigned)(frames_drawn - drawn_before), (unsigned)(underruns - underruns_before),
+                    (unsigned)soundring_level(), (unsigned)pages, (unsigned)page_us, (unsigned)machine_sum());
+    run_before       = frames_run;
+    drawn_before     = frames_drawn;
+    underruns_before = underruns;
+}
+#endif
+
+static void menu_idle(void) {
+    testplay_menu_idle();
+}
+
+// The menu, on the emulator's task: no frame runs until it returns
+static void run_menu(void) {
+    // What must not be lost goes to the card now, behind the menu: the power
+    // button, held half a second more, cuts the power
+    save_things(SAVE_BEHIND, states_supported() ? state_file : NULL, 0);
+    sound_pause();
+    input_reset();
+#ifdef SNES_TEST
+    record_span("in play, until the menu opened");
+#endif
+    testplay_in_menu(true);
+    pages_set_idle(menu_idle);
+    gamemenu_host_t host = {
+        .game      = game_name,
+        .states    = states_supported(),
+        .all       = pages_settings(),
+        .path      = game_path,
+        .path_size = sizeof(game_path),
+        .types     = PAGES_TYPES,
+        .slot      = menu_slot,
+        .save      = save_slot,
+        .load      = load_slot,
+        .changed   = menu_changed,
+    };
+    const gamemenu_did_t did = gamemenu_run(&host);
+    testplay_in_menu(false);
+#ifdef SNES_TEST
+    record_span(did == GAMEMENU_LEAVE     ? "in the menu, until Leave"
+                : did == GAMEMENU_OTHER   ? "in the menu, until another game was chosen"
+                : did == GAMEMENU_RESTART ? "in the menu, until Restart"
+                                          : "in the menu, until it closed");
+#endif
+    if (did == GAMEMENU_LEAVE) {
+        leave(LEAVE_TO_LAUNCHER);
+    }
+    if (did == GAMEMENU_OTHER) {
+        leave(LEAVE_TO_OTHER);  // game_path is the other game now
+    }
+    if (did == GAMEMENU_RESTART) {
+        restart_game();
+    }
+    if (host.toast[0] != '\0') {
+        toast(host.toast);
+    }
+}
+
+// The game goes on, after the menu or a load
+static void back_to_play(void) {
+    forget_input();
+    if (!fresh_machine && shown_picture != NULL) {
+        // The picture that the menu's pages stood in for
+        show_picture(shown_picture, shown_w, shown_h, shown_stride);
+    }
+    sound_resume(fresh_machine);
+    crashlog_progress();
+}
+
+#define RESET_FRAMES 120  // F1 held 2 s: a reset throws away the game in play
+
 static void emu_task(void* arg) {
     (void)arg;
     const double fps            = Settings.PAL ? 50.006979 : 60.098814;  // 21477272 Hz / (1364 x 262)
     double       due            = 0;
+    int64_t      busy_us        = 0;
+    int64_t      drawn_us       = 0;  // of busy_us, in the frames that were drawn
+    uint32_t     since_save     = 0;
+    uint32_t     skipped        = 0;
+#ifndef SNES_RELEASE
+    // For the log's line every 5 s
     int64_t      log_start      = esp_timer_get_time();
     uint32_t     log_run        = 0;
     uint32_t     log_drawn      = 0;
-    int64_t      busy_us        = 0;
-    int64_t      drawn_us       = 0;  // of busy_us, in the frames that were drawn
     uint64_t     log_gsu_us     = superfx_async_busy_us();
     uint32_t     last_underruns = 0;
-    uint32_t     since_save     = 0;
-    uint32_t     skipped        = 0;
+    uint32_t     log_consumed   = consumed;
+#endif
     // The longest run of skipped frames before one is drawn anyway, from what
     // a drawn and a skipped frame cost (running averages, in us). A Star Fox
     // level: 42 ms drawn, 5 ms skipped (build 11). Drawing 1 frame in k fits
@@ -809,15 +995,90 @@ static void emu_task(void* arg) {
     double       drawn_avg      = 8000;
     double       skipped_avg    = 4000;
     uint32_t     max_skip       = 3;
-    uint32_t     log_consumed   = consumed;
 
     for (;;) {
-        poll_input();
-        if (quit_asked != QUIT_NONE) {
-            leave();
+        const uint32_t events = poll_input();
+        bool           paused = false;  // the game stood still in this round
+        if (events & EV_MENU) {
+            run_menu();
+            paused = true;
+        } else if ((events & EV_F3) != 0) {
+            // Load, without the menu
+            sound_pause();
+            const char* why = load_slot(pages_settings()->slot);
+            if (why == NULL) {
+                char text[32];
+                snprintf(text, sizeof(text), "Loaded slot %d", pages_settings()->slot);
+                toast(text);
+            } else {
+                toast(why);
+            }
+            paused = true;
+        }
+        if ((events & EV_F2) != 0 && !paused) {
+            // Save, without the menu: the saver writes it while the game goes on
+            if (states_supported()) {
+                char path[STATE_PATH_LEN];
+                slot_path(path, sizeof(path), pages_settings()->slot);
+#ifdef SNES_TEST
+                testplay_record("F2: slot %d goes to the saver: machine sum %08x", pages_settings()->slot,
+                                (unsigned)machine_sum());
+#endif
+                save_things(SAVE_BEHIND, path, pages_settings()->slot);
+            } else {
+                toast("This game has no save states");
+            }
+        }
+        if (slot_written != 0) {
+            char text[40];
+            if (slot_written > 0) {
+                snprintf(text, sizeof(text), "Saved in slot %d", slot_written);
+            } else {
+                snprintf(text, sizeof(text), "Not saved: the card did not take it");
+            }
+            slot_written = 0;
+            toast(text);
+        }
+        if ((events & (EV_VOL_UP | EV_VOL_DOWN)) != 0 && !paused) {
+            settings_t* all = pages_settings();
+            all->volume     = gamemenu_volume_step(all->volume, (events & EV_VOL_UP) != 0 ? 1 : -1);
+            menu_changed();
+        }
+        if ((events & EV_F4) != 0 && !paused) {
+            settings_t* all = pages_settings();
+            all->picture    = (all->picture + 1) % PICTURE_MODES;
+            menu_changed();
+            char text[40];
+            snprintf(text, sizeof(text), "Picture: %s", settings_picture_name(all->picture));
+            toast(text);
+#ifdef SNES_TEST
+            testplay_record("F4: picture %d (%s)", all->picture, settings_picture_name(all->picture));
+#endif
+        }
+        const testplay_ask_t asked = testplay_frame();
+        if (asked != TESTPLAY_NOTHING) {
+#ifdef SNES_TEST
+            record_span("in play, until the app left");
+#endif
+            leave(asked == TESTPLAY_OTHER ? LEAVE_TO_OTHER : LEAVE_TO_LIST);
+        }
+        if (paused) {
+            back_to_play();
+            since_save = 0;
+            busy_us    = 0;
+            drawn_us   = 0;
+#ifndef SNES_RELEASE
+            // The time in the menu is no time of the game
+            log_start      = esp_timer_get_time();
+            log_run        = frames_run;
+            log_drawn      = frames_drawn;
+            log_gsu_us     = superfx_async_busy_us();
+            last_underruns = underruns;
+            log_consumed   = consumed;
+#endif
         }
         static uint32_t f1_frames;
-        f1_frames = f1_down ? f1_frames + 1 : 0;
+        f1_frames = input_reset_key() ? f1_frames + 1 : 0;
         if (f1_frames == RESET_FRAMES) {
             ESP_LOGI(TAG, "Reset (F1 held 2 s)");
             S9xSoftReset();
@@ -827,14 +1088,20 @@ static void emu_task(void* arg) {
         // drawn frame costs, on top of RING_LOW. A game that cannot keep up
         // still draws one frame in max_skip + 1. (Build 12 drew whenever the
         // ring was above RING_LOW: in Star Fox each such draw took 38 ms and
-        // emptied the ring again.)
+        // emptied the ring again.) The first frame of a fresh machine is
+        // never drawn (see fresh_machine).
         const uint32_t draw_at  = RING_LOW + (uint32_t)(drawn_avg * out_rate / 1e6);
-        const bool     draw     = (ring_fill() >= draw_at || skipped >= max_skip) && pick_screen();
+        const bool     draw     =
+            !fresh_machine && (soundring_level() >= draw_at || skipped >= max_skip) && pick_screen();
+        fresh_machine           = false;
         skipped                 = draw ? 0 : skipped + 1;
         IPPU.RenderThisFrame    = draw;
         const int64_t t0        = esp_timer_get_time();
         S9xMainLoop();
         frames_run++;
+        if (toast_frames > 0) {
+            toast_frames--;
+        }
         if (Settings.SPC7110RTC) {
             S9xSPC7110RTCTick((uint64_t)(frames_run * 1000000.0 / fps));
         }
@@ -868,10 +1135,11 @@ static void emu_task(void* arg) {
         mix_into_ring(n);  // waits while the ring is full: this paces the game
         crashlog_progress();
 
-        // The battery RAM, every 30 s when it changed
+        // Every 30 s, when it changed: the battery RAM, and a choice that a
+        // key made in play
         if (++since_save >= 30 * 60) {
             since_save = 0;
-            save_battery(true);
+            save_things(SAVE_IF_FREE, NULL, 0);
         }
 
 #ifndef SNES_RELEASE
@@ -885,7 +1153,7 @@ static void emu_task(void* arg) {
                      "codec took %.0f Hz",
                      (frames_run - log_run) / secs, (frames_drawn - log_drawn) / secs,
                      busy_us / 1000.0 / (frames_run - log_run), (unsigned)(underruns - last_underruns),
-                     (unsigned)ring_fill(), (taken - log_consumed) / secs);
+                     (unsigned)soundring_level(), (taken - log_consumed) / secs);
             log_consumed = taken;
             // Where the time goes: frames drawn against frames skipped, and
             // the Super FX's share of core 1
@@ -992,7 +1260,7 @@ static const char* load_rom(const char* path) {
     return NULL;
 }
 
-const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
+const char* snes_tanmatsu_start(const char* rom_path) {
 #if CONFIG_PM_ENABLE
     static esp_pm_lock_handle_t pm_lock;
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "snes", &pm_lock) == ESP_OK) {
@@ -1000,13 +1268,16 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     }
 #endif
     heap_caps_register_failed_alloc_callback(alloc_failed);
-    snprintf(save_file, sizeof(save_file), "%s", save_path ? save_path : "");
-    // The state beside the battery save: <name>.sav and <name>.sst
-    state_file[0] = '\0';
-    const size_t save_len = strlen(save_file);
-    if (save_len > 4 && save_len < sizeof(state_file)) {
-        snprintf(state_file, sizeof(state_file), "%.*s.sst", (int)(save_len - 4), save_file);
+    // The saves, by the game's name: <name>.sav for the battery RAM, as
+    // pico-snesPlus, and <name>.sst for where the game was left, both as in
+    // version 0.2.1
+    if (strlen(rom_path) >= sizeof(game_path) || !gamemenu_base_name(rom_path, game_name, sizeof(game_name))) {
+        return "The name of this file is too long:\n127 letters before the ending is the most.";
     }
+    snprintf(game_path, sizeof(game_path), "%s", rom_path);
+    snprintf(save_file, sizeof(save_file), PAGES_SAVES "/%s.sav", game_name);
+    snprintf(state_file, sizeof(state_file), PAGES_SAVES "/%s.sst", game_name);
+    mkdir(PAGES_SAVES, 0777);
 
     const char* err = load_rom(rom_path);
     if (err != NULL) {
@@ -1016,7 +1287,7 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     // The order pico-snesPlus uses: the APU first (a 64 KB block while the
     // heap is whole), then memory, sound, the playback rate, the ROM, the
     // display.
-    settings_defaults();
+    core_defaults();
     if (!S9xInitAPU()) return "The emulator could not start: APU.";
     if (!S9xInitMemory()) return "The emulator could not start: memory.";
     if (!S9xInitSound(0, 0)) return "The emulator could not start: sound.";
@@ -1035,10 +1306,35 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     if (Settings.SuperFX && !superfx_async_start()) {
         ESP_LOGW(TAG, "The Super FX runs on the emulator's core: no task for it");
     }
-    load_state();
+    err = saver_start();
+    if (err != NULL) {
+        return err;
+    }
+    // The game goes on where it was left. After the state, the battery save
+    // is read again: it is never older than the state (both are written
+    // when the menu opens and at leave, the battery also every 30 s), and a
+    // crash after an in-game save must not bring back the older battery RAM.
+    int resumed = 0;
+    if (states_supported()) {
+        const int64_t t0 = esp_timer_get_time();
+        resumed          = read_state(state_file);
+        if (resumed > 0) {
+            fresh_machine = true;
+            ESP_LOGI(TAG, "State read from %s in %lld ms: the game goes on where it was left", state_file,
+                     (esp_timer_get_time() - t0) / 1000);
+        } else {
+            ESP_LOGI(TAG, "%s %s: the game runs from its beginning", resumed < 0 ? "Not a state:" : "No state yet:",
+                     state_file);
+        }
+#ifdef SNES_TEST
+        testplay_record("at the start: %s in %lld ms; machine sum %08x",
+                        resumed > 0 ? "the game goes on from its state" : resumed < 0 ? "the state file was REFUSED"
+                                                                                    : "no state, from the beginning",
+                        (long long)((esp_timer_get_time() - t0) / 1000), (unsigned)machine_sum());
+#endif
+    }
     load_battery();
     saved_crc = battery_size() ? battery_crc() : 0;
-    save_task_start();
 
     const char* chip = Settings.SuperFX ? ", Super FX" : Settings.SA1 ? ", SA-1" : Settings.SDD1 ? ", S-DD1"
                      : Settings.SPC7110 ? ", SPC7110" : Settings.C4 ? ", C4" : Settings.OBC1 ? ", OBC1"
@@ -1046,21 +1342,32 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     ESP_LOGI(TAG, "%s%s%s, battery RAM %u bytes", Memory.HiROM ? "HiROM" : "LoROM", chip,
              Settings.PAL ? ", PAL" : ", NTSC", (unsigned)battery_size());
 
-    shown_w      = 256;
-    shown_h      = 224;
-    shown_stride = FB_W;
-    if (display_init(shown_w, shown_h) != ESP_OK || display_set_picture_stride(shown_stride) != ESP_OK) {
-        return "The display could not start.";
-    }
-
     ring_space = xSemaphoreCreateBinary();
     if (ring_space == NULL || audio_start(audio_fill) != ESP_OK) {
         return "The sound could not start.";
     }
+    audio_set_volume(pages_settings()->volume);
     measure_codec_rate();
     Settings.SoundPlaybackRate = out_rate;
     Settings.SoundInputRate    = out_rate;
     S9xSetPlaybackRate(out_rate);
+#ifdef SNES_TEST
+    {
+        const settings_t* all = pages_settings();
+        testplay_record("the game: %s%s%s, battery RAM %u bytes, a state is %u bytes; codec %u Hz; choices: picture %d (%s), "
+                        "volume %d, slot %d",
+                        Memory.HiROM ? "HiROM" : "LoROM", chip, Settings.PAL ? ", PAL" : ", NTSC",
+                        (unsigned)battery_size(), (unsigned)(states_supported() ? snes_state_bytes() : 0),
+                        (unsigned)out_rate, all->picture, settings_picture_name(all->picture), all->volume, all->slot);
+        // The core's hot blocks belong in internal RAM: one in PSRAM makes every frame slower
+        testplay_record("memory: hot blocks in PSRAM %u; internal RAM free %u bytes, largest block %u; PSRAM free %u bytes",
+                        hot_in_psram, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        tpk_panel_refresh_stats_t r;
+        testplay_refreshes(&r);  // the count for "in play" begins here
+    }
+#endif
 
     // This task runs on core 0 at priority 1, below the emulator. A game
     // that needs the whole frame (Super Mario World, resumed from a state:
@@ -1079,13 +1386,7 @@ const char* snes_tanmatsu_start(const char* rom_path, const char* save_path) {
     profiler_start(emu_handle, 0);
     xTaskCreatePinnedToCore(heartbeat_task, "snes-heartbeat", 3072, NULL, 2, NULL, 1);
 #endif
+    testplay_start();
     vTaskPrioritySet(NULL, priority);
     return NULL;
-}
-
-void snes_tanmatsu_quit(void) {
-    quit_asked = QUIT_TO_LAUNCHER;
-    for (;;) {
-        vTaskDelay(portMAX_DELAY);
-    }
 }

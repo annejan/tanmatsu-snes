@@ -1,0 +1,89 @@
+# MADE UP ON THE PC. No badge wrote this file: it has the lines that the test
+# build writes (components/snes/port/testplay.c, snes_port.c), with numbers
+# that were typed in, to test tools/check-record.py (hosttest/run.sh).
+   1840 part 1 of 3 begins: version 0.3.0, built Dec 29 2026 04:40:00, reset reason 3
+   2410 at the start: no state, from the beginning in 2 ms; machine sum 5d1c0a11
+   3120 the game: LoROM, NTSC, battery RAM 0 bytes, a state is 430656 bytes; codec 32000 Hz; choices: picture 0 (fill the panel), volume 100, slot 1
+   3130 memory: hot blocks in PSRAM 0; internal RAM free 98112 bytes, largest block 45056; PSRAM free 24117248 bytes
+   3150 the script of part 1 begins
+   3155 the main task: least free stack 12288 bytes of 16384
+   3160 script: part 1: the game runs from its beginning
+   9330 picture of the game: /sd/snes-test/shot-1a.raw (ESP_OK) in 410 ms; while it was written: refreshes 24, late 1, longest gap 18110 us
+   9760 script: the menu opens; Save in slot 2
+   9840 in play, until the menu opened: refreshes 372, late 0, longest gap 16702 us, shortest 16655 us, mean 16680 us; frames run 371, drawn 370; sound underruns 2, ring holds 1612; menu pictures 0, slowest 0 us; machine sum 11111111
+   9990 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 390 ms, choices no
+  12100 picture of the menu: /sd/snes-test/shot-1b.raw (ESP_OK) in 1400 ms; while it was written: refreshes 84, late 0, longest gap 16701 us
+  14000 picture of the menu: /sd/snes-test/shot-1c.raw (ESP_OK) in 1380 ms; while it was written: refreshes 83, late 0, longest gap 16699 us
+  14500 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).slot2.sst (430656 bytes, on the card) in 402 ms, choices yes
+  14520 saved slot 2 in 431 ms: machine sum 11111111
+  14540 in the menu, until it closed: refreshes 110, late 0, longest gap 16700 us, shortest 16660 us, mean 16680 us; frames run 0, drawn 0; sound underruns 0, ring holds 1612; menu pictures 6, slowest 9100 us; machine sum 11111111
+  14700 script: the game goes on: Start and to the right
+  23100 picture of the game: /sd/snes-test/shot-1d.raw (ESP_OK) in 405 ms; while it was written: refreshes 24, late 0, longest gap 16702 us
+  23500 script: the menu opens; Load from slot 2
+  23600 in play, until the menu opened: refreshes 510, late 0, longest gap 16703 us, shortest 16650 us, mean 16680 us; frames run 512, drawn 510; sound underruns 0, ring holds 1701; menu pictures 0, slowest 0 us; machine sum 22222222
+  23900 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 395 ms, choices no
+  26000 picture of the menu: /sd/snes-test/shot-1e.raw (ESP_OK) in 1390 ms; while it was written: refreshes 83, late 0, longest gap 16700 us
+  26400 loaded slot 2 in 212 ms: machine sum 11111111
+  26420 in the menu, until it closed: refreshes 70, late 0, longest gap 16700 us, shortest 16660 us, mean 16680 us; frames run 0, drawn 0; sound underruns 0, ring holds 1701; menu pictures 4, slowest 9000 us; machine sum 11111111
+  28500 picture of the game: /sd/snes-test/shot-1f.raw (ESP_OK) in 400 ms; while it was written: refreshes 24, late 0, longest gap 16702 us
+  28900 script: the menu opens; Options: volume 85 and whole pixels
+  29000 in play, until the menu opened: refreshes 120, late 0, longest gap 16702 us, shortest 16655 us, mean 16680 us; frames run 121, drawn 119; sound underruns 1, ring holds 1650; menu pictures 0, slowest 0 us; machine sum 33333333
+  29300 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 398 ms, choices no
+  33000 picture of the menu: /sd/snes-test/shot-1g.raw (ESP_OK) in 1385 ms; while it was written: refreshes 83, late 0, longest gap 16700 us
+  33100 script: Restart: first No and then Restart
+  35900 picture of the menu: /sd/snes-test/shot-1h.raw (ESP_OK) in 1392 ms; while it was written: refreshes 83, late 0, longest gap 16700 us
+  38000 in the menu, until Restart: refreshes 250, late 0, longest gap 16701 us, shortest 16660 us, mean 16680 us; frames run 0, drawn 0; sound underruns 0, ring holds 1650; menu pictures 14, slowest 9200 us; machine sum 33333333
+  38050 restarted: machine sum 5d1c0a11
+  41600 picture of the game: /sd/snes-test/shot-1i.raw (ESP_OK) in 402 ms; while it was written: refreshes 24, late 0, longest gap 16702 us
+  41700 script: keys in play: F4 for the picture and F2 and F3 for slot 2
+  41800 F4: picture 2 (television shape)
+  43800 picture of the game: /sd/snes-test/shot-1j.raw (ESP_OK) in 399 ms; while it was written: refreshes 24, late 0, longest gap 16702 us
+  46000 F2: slot 2 goes to the saver: machine sum 44444444
+  46450 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).slot2.sst (430656 bytes, on the card) in 405 ms, choices yes
+  50400 loaded slot 2 in 208 ms: machine sum 44444444
+  52500 script: the menu opens and closes by Esc
+  52600 in play, until the menu opened: refreshes 800, late 0, longest gap 16703 us, shortest 16655 us, mean 16680 us; frames run 790, drawn 780; sound underruns 3, ring holds 1580; menu pictures 0, slowest 0 us; machine sum 55555555
+  52900 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 396 ms, choices no
+  53300 in the menu, until it closed: refreshes 40, late 0, longest gap 16700 us, shortest 16660 us, mean 16680 us; frames run 0, drawn 0; sound underruns 0, ring holds 1580; menu pictures 2, slowest 9000 us; machine sum 55555555
+  54400 script: the app starts again as Other game does
+  54500 in play, until the app left: refreshes 66, late 0, longest gap 16702 us, shortest 16655 us, mean 16680 us; frames run 66, drawn 65; sound underruns 0, ring holds 1620; menu pictures 0, slowest 0 us; machine sum 66666666
+  54520 leaving: machine sum 66666666; the emulator's task: least free stack 9120 bytes
+  54950 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 399 ms, choices yes
+  55100 part 1 ends: the app leaves to start again, as Other game does
+   1835 part 2 of 3 begins: version 0.3.0, built Dec 29 2026 04:40:00, reset reason 3
+   2600 at the start: the game goes on from its state in 205 ms; machine sum 66666666
+   3300 the game: LoROM, NTSC, battery RAM 0 bytes, a state is 430656 bytes; codec 32000 Hz; choices: picture 2 (television shape), volume 85, slot 2
+   3310 memory: hot blocks in PSRAM 0; internal RAM free 98112 bytes, largest block 45056; PSRAM free 24117248 bytes
+   3330 the script of part 2 begins
+   3335 the main task: least free stack 12288 bytes of 16384
+   3340 script: part 2: the game goes on where it was left
+   8900 picture of the game: /sd/snes-test/shot-2a.raw (ESP_OK) in 401 ms; while it was written: refreshes 24, late 0, longest gap 16702 us
+   9000 script: the menu opens; the slot is still 2
+   9100 in play, until the menu opened: refreshes 310, late 0, longest gap 16702 us, shortest 16655 us, mean 16680 us; frames run 311, drawn 309; sound underruns 1, ring holds 1600; menu pictures 0, slowest 0 us; machine sum 77777777
+   9400 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 397 ms, choices no
+  11500 picture of the menu: /sd/snes-test/shot-2b.raw (ESP_OK) in 1388 ms; while it was written: refreshes 83, late 0, longest gap 16700 us
+  11600 script: Options show the choices that were kept
+  14100 picture of the menu: /sd/snes-test/shot-2c.raw (ESP_OK) in 1391 ms; while it was written: refreshes 83, late 0, longest gap 16700 us
+  14400 in the menu, until it closed: refreshes 220, late 0, longest gap 16700 us, shortest 16660 us, mean 16680 us; frames run 0, drawn 0; sound underruns 0, ring holds 1600; menu pictures 9, slowest 9100 us; machine sum 77777777
+  15400 script: the app starts again as the launcher starts it
+  15500 in play, until the app left: refreshes 55, late 0, longest gap 16702 us, shortest 16655 us, mean 16680 us; frames run 55, drawn 54; sound underruns 0, ring holds 1630; menu pictures 0, slowest 0 us; machine sum 88888888
+  15520 leaving: machine sum 88888888; the emulator's task: least free stack 9120 bytes
+  15900 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 401 ms, choices no
+  16000 part 2 ends: the app leaves to start again, at the list
+   1838 part 3 of 3 begins: version 0.3.0, built Dec 29 2026 04:40:00, reset reason 3
+   2300 the script of part 3 begins
+   2310 script: part 3: the list of files
+   4700 picture of the menu: /sd/snes-test/shot-3a.raw (ESP_OK) in 1395 ms; while it was written: refreshes 84, late 0, longest gap 16700 us
+   4800 script: the game that the list stands on is chosen
+   5000 in the list at the start: refreshes 70, late 0, longest gap 16701 us; menu pictures 3, slowest 9300 us
+   5700 at the start: the game goes on from its state in 207 ms; machine sum 88888888
+   6400 the game: LoROM, NTSC, battery RAM 0 bytes, a state is 430656 bytes; codec 32000 Hz; choices: picture 2 (television shape), volume 85, slot 2
+   6410 memory: hot blocks in PSRAM 0; internal RAM free 90112 bytes, largest block 40960; PSRAM free 24117248 bytes
+   6450 the main task: least free stack 10240 bytes of 16384
+  10200 picture of the game: /sd/snes-test/shot-3b.raw (ESP_OK) in 398 ms; while it was written: refreshes 24, late 0, longest gap 16702 us
+  10300 script: the menu opens; Leave
+  10400 in play, until the menu opened: refreshes 230, late 0, longest gap 16702 us, shortest 16655 us, mean 16680 us; frames run 231, drawn 229; sound underruns 1, ring holds 1590; menu pictures 0, slowest 0 us; machine sum 99999999
+  10700 the saver wrote: battery no in 0 ms, state Space Rescue Squad demo 1.1 - undisbeliever (game).sst (430656 bytes, on the card) in 399 ms, choices no
+  12000 in the menu, until Leave: refreshes 95, late 0, longest gap 16700 us, shortest 16660 us, mean 16680 us; frames run 0, drawn 0; sound underruns 0, ring holds 1590; menu pictures 7, slowest 9100 us; machine sum 99999999
+  12020 leaving: machine sum 99999999; the emulator's task: least free stack 9120 bytes
+  12200 part 3 ends: the app leaves to the launcher

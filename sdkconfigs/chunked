@@ -1,0 +1,6 @@
+# make build CHUNKED=1 (see the Makefile): esp_cache_msync() writes a picture
+# back to memory in parts of 16 KB, with interrupts on between the parts. A
+# write-back of a whole 800x480 picture in one part keeps interrupts off for
+# about 1 ms, which can make the panel's refresh signal late.
+CONFIG_ESP_MM_CACHE_MSYNC_C2M_CHUNKED_OPS=y
+CONFIG_ESP_MM_CACHE_MSYNC_C2M_CHUNKED_OPS_MAX_LEN=0x4000

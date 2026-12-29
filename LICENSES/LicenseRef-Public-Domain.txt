@@ -1,0 +1,4 @@
+The 8x8 font in components/snes/port/font8x8.h is in the public domain: font8x8_basic by
+Daniel Hepper (https://github.com/dhepper/font8x8), from Marcel Sondaar's
+copy of the IBM VGA font. Its author's statement: "These header files are in
+the public domain."

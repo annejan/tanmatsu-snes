@@ -2,22 +2,26 @@ version = 1
 
 # SNES for Tanmatsu. The emulator core is a git submodule
 # (components/snes/retro_metro, Adafruit Retro_Metro), which is REUSE
-# compliant on its own: its REUSE.toml and LICENSES folder cover it. The root
+# compliant on its own: its REUSE.toml and LICENSES folder cover it. So is
+# the port kit (port-kit: the menu, the display and USB input). The root
 # LICENSE file explains how the licences fit together.
 #
 # When more than one entry matches a file, the last one counts. So the
 # entries go from the whole to the part.
 
 # The app, its build glue and its metadata. The port's files in
-# components/snes/port carry their own SPDX headers.
+# components/snes/port and the PC tests in hosttest carry their own SPDX
+# headers.
 [[annotations]]
 path = [
     "main/**",
     "metadata/**",
     "components/snes/CMakeLists.txt",
     "components/snes/port/**",
+    "hosttest/**",
     "tools/**",
     "README.md",
+    "CHANGELOG.md",
     "REUSE.toml",
     ".gitmodules",
     ".github/**",
@@ -48,14 +52,6 @@ path = "components/esp_driver_ppa/**"
 precedence = "closest"
 SPDX-FileCopyrightText = "2023-2026 Espressif Systems (Shanghai) CO LTD"
 SPDX-License-Identifier = "Apache-2.0"
-
-# USB mice, gamepads and keyboards: konsool-HID's badge_hid, as in
-# tanmatsu-descent. Its sources carry their own SPDX headers.
-[[annotations]]
-path = "components/badge_hid/**"
-precedence = "closest"
-SPDX-FileCopyrightText = "2025 Badge.Team"
-SPDX-License-Identifier = "MIT"
 
 # The build scaffolding comes from Nicolai Electronics' tanmatsu-template,
 # which is CC0-1.0.

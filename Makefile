@@ -3,9 +3,20 @@ DEVICE ?= tanmatsu
 PORT ?= /dev/ttyACM0
 
 # Application metadata (see metadata/metadata.json)
+# TEST=1: a test build that stands beside the released app on a badge: its
+# own slug, its own folder on the card (/sd/snes-test, see
+# components/snes/port/pages.h) and its own build folder. It plays a script
+# by itself and writes down what happened (components/snes/port/testplay.c).
+TEST ?= 0
+ifeq ($(TEST), 1)
+APP_SLUG ?= test.snes
+APP_TITLE ?= Super Nintendo (test)
+TESTING := -test
+else
 APP_SLUG ?= com.annejan.snes
 APP_TITLE ?= Super Nintendo
-APP_REVISION ?= 3
+endif
+APP_REVISION ?= 4
 APP_DIR ?= /int/apps/$(APP_SLUG)
 
 # Build parameters
@@ -16,11 +27,21 @@ ifeq ($(RELEASE), 1)
 VARIANT := -release
 VARIANT_SDKCONFIG := ;sdkconfigs/release
 endif
+# CHUNKED=1: a build to compare with, in a build folder of its own. The
+# cache writes a whole picture back to memory in parts of 16 KB, so that
+# interrupts are off for a shorter time (sdkconfigs/chunked). The released
+# build does not have it: nobody measured on the badge that this app needs
+# it. The test build counts the panel's late refreshes.
+CHUNKED ?= 0
+ifeq ($(CHUNKED), 1)
+CHUNKS := -chunked
+CHUNKS_SDKCONFIG := ;sdkconfigs/chunked
+endif
 IDF_VERSION ?= v6.0.2
-BUILD ?= build/$(DEVICE)$(VARIANT)
+BUILD ?= build/$(DEVICE)$(TESTING)$(CHUNKS)$(VARIANT)
 FAT ?= 0
-SDKCONFIG_DEFAULTS ?= sdkconfigs/general;sdkconfigs/$(DEVICE)$(VARIANT_SDKCONFIG)
-SDKCONFIG ?= sdkconfig_$(DEVICE)$(VARIANT)
+SDKCONFIG_DEFAULTS ?= sdkconfigs/general;sdkconfigs/$(DEVICE)$(VARIANT_SDKCONFIG)$(CHUNKS_SDKCONFIG)
+SDKCONFIG ?= sdkconfig_$(DEVICE)$(TESTING)$(CHUNKS)$(VARIANT)
 
 # SDK
 IDF_PATH ?= $(shell if [ -f .IDF_PATH ]; then cat .IDF_PATH; elif [ -d "`pwd`/esp-idf" ]; then echo "`pwd`/esp-idf"; else echo '$(HOME)/.espressif/$(IDF_VERSION)/esp-idf'; fi)
@@ -47,7 +68,7 @@ else
 $(error "The SNES emulator only runs on the ESP32-P4 badges: DEVICE=tanmatsu or DEVICE=konsool")
 endif
 
-IDF_PARAMS := -B $(BUILD) -DDEVICE=$(DEVICE) -DSDKCONFIG_DEFAULTS="$(SDKCONFIG_DEFAULTS)" -DSDKCONFIG=$(SDKCONFIG) -DIDF_TARGET=$(IDF_TARGET) -DFAT=$(FAT) -DSNES_RELEASE=$(RELEASE)
+IDF_PARAMS := -B $(BUILD) -DDEVICE=$(DEVICE) -DSDKCONFIG_DEFAULTS="$(SDKCONFIG_DEFAULTS)" -DSDKCONFIG=$(SDKCONFIG) -DIDF_TARGET=$(IDF_TARGET) -DFAT=$(FAT) -DSNES_RELEASE=$(RELEASE) -DSNES_TEST=$(TEST)
 
 #####
 
@@ -201,6 +222,7 @@ checkbuildenv:
 .PHONY: build
 build: check-sdk icons checkbuildenv
 	source "$(IDF_SOURCE)" >/dev/null && idf.py $(IDF_PARAMS) build
+	python3 -I tools/check-page-tail.py $(BUILD)/application.bin
 
 .PHONY: reconfigure
 reconfigure: check-sdk checkbuildenv

@@ -9,19 +9,12 @@
 extern "C" {
 #endif
 
-#define SNES_SD_MOUNT "/sd"
-#define SNES_FOLDER   "/snes"
-#define SNES_DATA_DIR SNES_SD_MOUNT SNES_FOLDER
-#define SNES_SAVE_DIR SNES_DATA_DIR "/saves"
-
 /// Load the ROM at `rom_path` (a full path) and start the emulator on its own
-/// task. Battery RAM is read from and written to `save_path`. Returns NULL
-/// when the game runs, or a message for the player when it cannot start.
-const char* snes_tanmatsu_start(const char* rom_path, const char* save_path);
-
-/// Write the battery RAM, leave the emulator and return to the launcher.
-/// Does not return.
-void snes_tanmatsu_quit(void);
+/// task. The display and the menu are up by then (pages_init()). The saves
+/// are in PAGES_SAVES (pages.h), by the ROM's name. Returns NULL when the
+/// game runs, or a message for the player when it cannot start. Call it once
+/// in a run of the app: the core has no way back from a ROM.
+const char* snes_tanmatsu_start(const char* rom_path);
 
 #ifdef __cplusplus
 }

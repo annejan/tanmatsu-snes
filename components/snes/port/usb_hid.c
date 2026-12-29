@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Anne Jan Brouwer
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// USB mice, gamepads and keyboards through badge_hid (components/badge_hid,
-// from tanmatsu-duke3d). badge_hid keeps the latest state of the mouse and the
-// gamepad; snes_port.c asks for the changes once a frame and turns
-// them into SNES pad buttons. USB keyboards go straight into the
-// BSP's input queue, like the built-in one.
+// USB mice, gamepads and keyboards through the port kit's tpk_badge_hid.
+// badge_hid keeps the latest state of the mouse and the gamepad; snes_port.c
+// asks for it once a frame, and input.c turns it into SNES pad buttons and
+// the menu's buttons. While the menu shows, the menu reads both itself
+// (tpk_menu_badge.c). USB keyboards go straight into the BSP's input queue,
+// like the built-in one.
 
 #include "usb_hid.h"
 
@@ -17,6 +18,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "input.h"
 
 static char const TAG[] = "usb-hid";
 
@@ -78,97 +80,24 @@ void usb_hid_stop(void)
     }
 }
 
-bool usb_hid_poll_mouse(int* dx, int* dy, int* wheel, usb_hid_buttons_t* buttons)
+uint32_t usb_hid_poll(void)
 {
-    static uint32_t sequence;
-    static int      x, y, scroll;
-    static bool     seen;
+    static bool announced;
 
     if (!started) {
-        return false;
+        return input_gamepad(false, NULL);
     }
-    // The state and the presses and releases since the last poll, in one step
+    // The state, and the presses and releases since the last poll, in one step
     badge_hid_state_t state;
-    badge_hid_take_state(&state, true, false);
-    if (!state.mouse_seen || (state.sequence == sequence && (state.mouse_pressed | state.mouse_released) == 0)) {
-        return false;
+    badge_hid_take_state(&state, true, true);
+    if (state.gamepad_seen && !announced) {
+        ESP_LOGI(TAG, "Gamepad: %s %s", state.manufacturer, state.product);
     }
-    sequence = state.sequence;
-
-    if (!seen) {
-        // First report: start counting from here.
-        ESP_LOGI(TAG, "Mouse: %s %s", state.manufacturer, state.product);
-        x      = state.mouse_x;
-        y      = state.mouse_y;
-        scroll = state.mouse_scroll;
-        seen   = true;
+    announced = state.gamepad_seen;
+    // badge_hid keeps the pad's last report that said where its buttons are
+    uint32_t events = input_gamepad(state.gamepad_seen, state.gamepad_seen && state.gamepad.valid ? &state.gamepad : NULL);
+    if (state.mouse_seen) {
+        events |= input_mouse(state.mouse_pressed);
     }
-    *dx      = state.mouse_x - x;
-    *dy      = state.mouse_y - y;
-    *wheel   = state.mouse_scroll - scroll;
-    buttons->now      = state.mouse.buttons.val & 0x07;
-    buttons->pressed  = state.mouse_pressed & 0x07;
-    buttons->released = state.mouse_released & 0x07;
-    x        = state.mouse_x;
-    y        = state.mouse_y;
-    scroll   = state.mouse_scroll;
-    return true;
-}
-
-static int16_t to_axis(uint8_t v)
-{
-    // badge_hid scales every stick to a byte with 128 in the middle.
-    return (int16_t)(((int)v - 128) * 256);
-}
-
-bool usb_hid_poll_pad(usb_hid_pad_t* pad)
-{
-    static uint32_t      sequence;
-    static usb_hid_pad_t last;
-    static bool          announced;
-
-    if (!started) {
-        return false;
-    }
-    badge_hid_state_t state;
-    badge_hid_take_state(&state, false, true);
-    const bool edges = (state.gamepad_pressed | state.gamepad_released) != 0;
-    if (state.sequence == sequence && !edges) {
-        return false;
-    }
-    sequence = state.sequence;
-
-    usb_hid_pad_t now;
-    memset(&now, 0, sizeof(now));
-    const gamepad_report_t* g = &state.gamepad;
-    if (state.gamepad_seen && g->valid) {
-        if (!announced) {
-            ESP_LOGI(TAG, "Gamepad: %s %s", state.manufacturer, state.product);
-            announced = true;
-        }
-        now.connected = true;
-        now.axis[0]   = to_axis(g->lx);
-        now.axis[1]   = to_axis(g->ly);
-        now.axis[2]   = to_axis(g->rx);
-        now.axis[3]   = to_axis(g->ry);
-        now.hat       = (g->dpad_up ? USB_HID_HAT_UP : 0) | (g->dpad_down ? USB_HID_HAT_DOWN : 0) |
-                  (g->dpad_left ? USB_HID_HAT_LEFT : 0) | (g->dpad_right ? USB_HID_HAT_RIGHT : 0);
-        // Analog triggers stay buttons (L2 and R2 are buttons on most pads).
-        now.buttons.now      = g->usage_buttons;
-        now.vid              = state.vid;
-        now.pid              = state.pid;
-        now.ds4_shaped       = badge_hid_gamepad_ds4_shaped();
-        now.buttons.pressed  = state.gamepad_pressed;
-        now.buttons.released = state.gamepad_released;
-    } else {
-        announced = false;
-    }
-    if (!edges && memcmp(&now, &last, sizeof(now)) == 0) {
-        return false;
-    }
-    last                  = now;
-    last.buttons.pressed  = 0;
-    last.buttons.released = 0;
-    *pad = now;
-    return true;
+    return events;
 }

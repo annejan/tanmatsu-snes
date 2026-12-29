@@ -217,7 +217,7 @@ dependencies:
       type: service
     version: 3.0.3
   espressif/usb:
-    component_hash: 5bcbf1bde509faef0750bbae5595b38e91cbbbd9aa0e3d308be64f9279b78aa0
+    component_hash: aea02ec226fdd661ab7fed4e760436e5409773f23a70a42127df97508040a379
     dependencies:
     - name: idf
       require: private
@@ -232,7 +232,7 @@ dependencies:
     - esp32p4
     - esp32h4
     - linux
-    version: 1.6.1
+    version: 1.7.0
   espressif/usb_host_hid:
     component_hash: 74b9c84cd2921a5e987f504c1713ca7819f7e8be80565e5253e9e9c7e07ab881
     dependencies:
@@ -364,19 +364,11 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.0.0
-  robotman2412/pax-gfx:
-    component_hash: afbc37df639e142eb1de9b18b1581c0f4d71f0892e3f291d2843b018b3559211
-    dependencies: []
-    source:
-      registry_url: https://components.espressif.com/
-      type: service
-    version: 2.2.2
 direct_dependencies:
 - badgeteam/badge-bsp
 - badgeteam/hid-host
 - espressif/usb_host_hid
 - idf
-- robotman2412/pax-gfx
-manifest_hash: 8b2dd3ecbc6804a6b56a6bf61482426320f5954bf4931a55a9688fd0e2af0ea3
+manifest_hash: f95e27c5c0438fc64c598e3ccbcf0ebe3cee36ef6516455598a23ee4201655e8
 target: esp32p4
 version: 3.0.0
