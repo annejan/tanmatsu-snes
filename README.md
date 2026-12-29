@@ -9,7 +9,10 @@ The emulator is the snes9x in
 [pico-snesPlus](https://github.com/fhoedemakers/pico-snesPlus), with
 Retro_Metro's speed fixes for the ESP32-P4. It is an unchanged git submodule
 in `components/snes/retro_metro`. This repository adds the badge's platform
-layer (`components/snes/port/`) and the ROM picker (`main/`).
+layer (`components/snes/port/`) and the start of the app (`main/`). The
+menu, the display and USB input are the
+[port kit](https://github.com/annejan/tanmatsu-port-kit)'s, a git submodule
+in `port-kit`.
 
 The core emulates the Super FX, SA-1, DSP-1, S-DD1, SPC7110, C4 and OBC1
 chips.
@@ -21,7 +24,13 @@ Stadia controller. The games run at full speed (60 frames a second) with sound.
 Heavy scenes show fewer frames: Mario Kart races about 36 a second, Kirby Super
 Star 24 to 60, Star Fox levels 12 to 15 (the real Star Fox draws its 3D at 15
 to 20). Battery saves work. Save states work too, except in games with an
-expansion chip (see below). The Konsool is not tested.
+expansion chip (see below). The Konsool is not tested. All of that is what
+version 0.2.1 did on the badge.
+
+Version 0.3.0 adds a menu, and Save and Load by hand. **Nobody has played
+0.3.0 by hand**, and when this was written nothing of it had run on a badge:
+its tests ran on the PC (`CHANGELOG.md` says which). FILL IN after the test
+build's run on the badge, and after a play by hand.
 
 Release: [v0.2.1](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.2.1).
 In the Tanmatsu app repository since pull request
@@ -30,14 +39,52 @@ In the Tanmatsu app repository since pull request
 ## What you need
 
 Bring your own ROMs: the app has none. Put your `.sfc`, `.smc`, `.swc` or
-`.fig` files in the folder `/snes` on the SD card.
+`.fig` files in the folder `/snes` on the SD card. The app starts with a
+list of that folder, at the game that you chose last; a ROM in another
+folder of the card can be chosen too.
 
-A game goes on where you left it: leaving writes the whole machine to
-`/snes/saves/<name>.sst`, and the next start reads it back. Games with an
-expansion chip (Super FX, SA-1, DSP-1, S-DD1, SPC7110, C4, OBC1) are the
-exception: the save state does not hold the chip, so they start afresh. The
-game's own battery saves go to `/snes/saves/<name>.sav` for every game, in
-pico-snesPlus's `.sav` format.
+## The menu
+
+The power button opens the menu, and closes it. So do Esc, the Home button
+of a gamepad (or Select with Start) and the right button of a mouse. The
+game stands still while the menu shows. Every row works with the badge's
+keys, with a gamepad and with a mouse.
+
+| Row | What it does |
+|---|---|
+| Back to the game | Closes the menu |
+| Save | Saves the game in the slot of the row (1 to 4; Left and Right change it) |
+| Load | Loads that slot. It does not ask first |
+| Options | Volume, Picture, Keys, Restart |
+| Other game | The list of files. The game that runs is saved first |
+| Leave | Saves, and back to the launcher |
+
+Picture has three sizes: fill the panel, whole pixels (every pixel of the
+game twice as wide and as high: sharp, with a border), and television shape
+(the 4:3 picture of a television). Restart starts the game from its
+beginning; it asks first. Volume and Picture are kept on the card, in
+`/snes/settings.txt`.
+
+## Saves
+
+- **Where you left.** A game goes on where you left it: the whole machine
+  goes to `/snes/saves/<name>.sst` when the menu opens and when you leave,
+  and the next start of that game reads it back. Restart, in Options, is the
+  way to the game's beginning.
+- **Four slots**, by Save and Load in the menu, or by F2 and F3 in play, in
+  `/snes/saves/<name>.slot1.sst` to `.slot4.sst`. A row shows the day and
+  the time of its slot. Load also brings back the battery RAM of that
+  moment: a save that the game made after it is gone from the game.
+- **The game's own battery saves** go to `/snes/saves/<name>.sav` for every
+  game, in pico-snesPlus's `.sav` format: when the menu opens, when you
+  leave, and every 30 seconds when it changed.
+
+Games with an expansion chip (Super FX, SA-1, DSP-1, S-DD1, SPC7110, C4,
+OBC1) have no save states: a state does not hold the chip. They start from
+their beginning, with their battery save, and their menu has no Save and
+Load.
+
+The files of version 0.2.1 are read as they are.
 
 ## Keys
 
@@ -53,15 +100,22 @@ pico-snesPlus's `.sav` format.
 | Enter | Start |
 | Backspace, Tab | Select |
 | Volume keys | Volume |
-| Esc | Save, and back to the game list |
-| Power button | Save, and back to the launcher |
+| Power button, Esc | The menu |
+| F2 | Save in the slot that the menu shows |
+| F3 | Load that slot |
+| F4 | The next size of the picture |
 | F1, held 2 seconds | Reset the game (the game in play is lost) |
 
 A USB gamepad works too: the d-pad or the left stick, the face buttons by
 their place as on a SNES pad (bottom B, right A, left Y, top X), the shoulder
 buttons for L and R, and Select and Start. Tested with a Stadia controller.
-Sony pads (DualShock and DualSense) get their own numbering. The pad also works in the
-game list: the d-pad moves, any button starts the game.
+Sony pads (DualShock and DualSense) get their own numbering. Home, or
+Select with Start, opens the menu. In the menu and in the list of files the
+d-pad or the stick moves, the bottom button chooses and the right button
+goes back.
+
+A USB mouse works in the menu and in the list: its left button chooses, its
+right button goes back, and in play the right button opens the menu.
 
 ## Build and install
 
@@ -76,7 +130,29 @@ make install-roms ROMS="path/to/game.sfc"             # your ROMs to /sd/snes
 room. Never use `make flash` or esptool on the badge's serial port.
 
 `make build RELEASE=1` leaves out the log on the SD card (`/snes/log.txt`)
-and the crash report.
+and the crash report. `make build` ends with a check that the badge's
+bootloader will map all of the app (`tools/check-page-tail.py`).
+
+## Tests
+
+On the PC, on one core: `hosttest/run.sh` (the keys and seven gamepads by
+made-up USB reports, every page of the menu by keys, by pad and by mouse,
+the settings file, the sound's pause, the picture's place, save states with
+the unchanged core, and the states of version 0.2.1). The save-state tests
+need free homebrew ROMs, which are not in this repository: set
+`SNES_TEST_ROMS` to a folder with some.
+
+On the badge, with nobody there: `make build DEVICE=tanmatsu RELEASE=1
+TEST=1` makes a test build that stands beside the released app (`test.snes`).
+It plays a script by itself in three starts of the app: the menu, Save,
+Load, an option, Restart, F2, F3 and F4, Other game, the list of files,
+Leave. Its waits add up to about two minutes. It writes `/sd/snes-test/record.txt` and
+pictures of the menu (`shot-*.raw`; the port kit's `tools/shot2png.py` makes
+PNGs), and nothing outside `/sd/snes-test`. A watchdog ends a part that
+hangs. `tools/check-record.py record.txt` says whether the run passed. The
+game it plays is free homebrew that you put on the card yourself:
+`/sd/snes/Space Rescue Squad demo 1.1 - undisbeliever (game).sfc`
+(undisbeliever, zlib licence).
 
 ## How it works
 
@@ -87,14 +163,22 @@ and the crash report.
   follows from what a drawn and a skipped frame cost
   (`components/snes/port/snes_port.c`, `emu_task()`).
 - snes9x draws straight into the buffers that the PPA scales onto the panel:
-  no copy (`port/display.c`).
+  no copy (the port kit's `tpk_display`).
+- The menu runs on the emulator's task, so no frame runs while it shows. The
+  audio task goes on and plays silence, after a fade of 4 ms
+  (`port/soundring.c`).
+- A saver task on core 1 writes the battery save, the states and the
+  settings, so the emulator does not wait for the card.
 - The Super FX runs on core 1, in parallel with the main CPU
   (`port/superfx_async.c`). The core is unchanged: the linker wraps its calls
   into the chip.
-- Save states use the core's format, with a fixed loader (`port/snes_state.c`).
+- Save states use the core's format, with a loader of this app
+  (`port/snes_state.c`), which checks a file before it changes the machine.
 
 ## Licence
 
 The core is under the Snes9x licence (non-commercial use only) and the GNU
 GPL (version 2 or later for ndssfc's code, 3 or later for pico-snesPlus's).
-The port is under the GNU GPL, version 3 or later. See `LICENSE`.
+The port is under the GNU GPL, version 3 or later; its newer files, which
+have no code of others, under the MIT licence. The letters of the menu are
+the font Saira Regular (SIL Open Font License 1.1). See `LICENSE`.

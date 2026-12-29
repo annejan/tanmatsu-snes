@@ -1,0 +1,97 @@
+# Changes
+
+## 0.3.0 (not released)
+
+A menu, and Save and Load by hand. The battery saves and the save states of
+0.2.1 are read as they are.
+
+**Nobody has played this version by hand.** What was tested, and what was
+not, is at the end of this section.
+
+- The menu is the port kit's `tpk_menu`, the one that all the emulators get:
+  by the badge's keys, by a gamepad and by a mouse. The power button opens
+  it and closes it; the game stands still and is silent while it shows.
+  Its rows: Back to the game, Save, Load, Options, Other game, Leave.
+- The power button no longer leaves the app, and Esc no longer goes to the
+  list of games: both open the menu. Leave and Other game are rows of it. On
+  a gamepad, Home or Select with Start opens the menu; on a mouse, the right
+  button.
+- Save and Load by hand, in four slots, with the day and the time of each.
+  Left and Right on the Save or the Load row choose the slot. F2 saves and
+  F3 loads in play, in the slot that the menu shows. Load brings back the
+  battery RAM of the moment of the save too.
+- A game still goes on where it was left, as in 0.2: that state
+  (`saves/<name>.sst`) is not one of the four slots. It is written when the
+  menu opens, so the power button held longer (power off) loses nothing.
+  Restart, in Options, starts the game from its beginning; the battery save
+  stays.
+- Games with an expansion chip (Super FX, SA-1, DSP-1, S-DD1, SPC7110, C4,
+  OBC1) have no save states, as before: the menu has no Save and Load for
+  them.
+- Options: Volume, Picture (fill the panel, as before; whole pixels;
+  television shape) and the list of the keys. F4 changes the picture in
+  play. Volume and Picture are kept on the card (`/snes/settings.txt`), with
+  the slot and the game that was chosen last.
+- The start is the menu's list of files, at the game that was chosen last,
+  with folders: a ROM may be anywhere on the card. In a list a direction
+  that is held goes on and speeds up, Left and Right turn a page, and a
+  letter jumps to the next name with it.
+- Other game starts the app again with the game that was chosen, without the
+  list in between.
+- The first picture after a load or a restart is not shown, and the sound
+  that waited is dropped: a game that was loaded does not begin with a
+  picture and a sound of the game before it.
+- The display, the menu and USB input come from the port kit
+  (`port-kit`, a git submodule) in place of this app's own copies.
+- For those who build the app: `make build` checks that the bootloader will
+  map all of the app (`tools/check-page-tail.py`); `make build DEVICE=tanmatsu
+  RELEASE=1 TEST=1` makes a test build that stands beside the released app
+  (`test.snes`, with its files in `/snes-test`) and plays a script by itself;
+  `hosttest/run.sh` runs the tests on the PC.
+
+Tested, on the PC only:
+
+- Save states: 18 states that version 0.2.1's own code wrote (nine free
+  homebrew ROMs, with the sizes of the PC and with the sizes of the badge)
+  load in this version, with the same pictures and sound over 600 frames as
+  0.2.1 gives after its own load (`hosttest/compat.sh`). Two states that
+  0.2.1 wrote on the badge, in the owner's own games, load too. The sizes
+  of the seven structures in a state, read from the badge build, are those
+  of the 32-bit PC build: 4656 bytes together, 430,656 for a state.
+- Every page of the menu by the keys alone, by a gamepad alone and by a
+  mouse alone (`hosttest/menutest.c`); the gamepad by made-up USB reports of
+  seven pads through the port kit's decoder, with the same buttons as
+  0.2.1's tables gave (`hosttest/inputtest.c`).
+- The choices over a new start; the sound while the menu shows (nothing
+  taken from the buffer, a fade of 4 ms and no step in the samples); the
+  picture's place for the three choices, where "fill the panel" is 0.2.1's
+  (`hosttest/parttest.c`).
+
+Not tested:
+
+- **Nothing of this version ran on a badge when this was written**: not the
+  menu, not the picture, not the sound, not a save on a real card. The test
+  build's script (`components/snes/port/testplay.c`) is the first thing to
+  run there; `tools/check-record.py` reads its record.
+- Nobody played a game with it.
+- A second game in one run of the app: "Other game" starts the app again,
+  as Esc did in 0.2.1.
+- The Konsool.
+
+## 0.2.1 (2026-12-09)
+
+- The sound no longer drops out every 30 seconds in Super FX games (Star
+  Fox, Yoshi's Island): the battery save is written by a save task.
+- The display flips on the panel's refresh signal.
+
+## 0.2.0 (2026-12-08)
+
+- The Super FX runs on the second core.
+- The frame skip follows what a drawn and a skipped frame cost.
+- The gamepad works in the list of games.
+
+## 0.1.0 (2026-12-08)
+
+- The first version: snes9x from pico-snesPlus and Adafruit Retro_Metro on
+  the Tanmatsu. Save states (a game goes on where it was left), Esc to the
+  list of games, a reset by F1 held.
