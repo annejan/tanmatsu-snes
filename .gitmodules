@@ -2,3 +2,6 @@
 	path = components/snes/retro_metro
 	url = https://github.com/adafruit/Adafruit_Retro_Metro.git
 	shallow = true
+[submodule "port-kit"]
+	path = port-kit
+	url = https://github.com/annejan/tanmatsu-port-kit
