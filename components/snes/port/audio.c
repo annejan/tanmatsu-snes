@@ -112,7 +112,10 @@ void audio_stop(void) {
 void audio_set_volume(int percent) {
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
-    volume        = percent;
+    volume = percent;
+#ifdef SNES_TEST
+    percent = 0;  // the test runs by itself, also at night: the setting is kept, the speaker stays silent
+#endif
     esp_err_t res = bsp_audio_set_volume((float)percent);
     if (res != ESP_OK) {
         ESP_LOGW(TAG, "Failed to set the volume: %s", esp_err_to_name(res));
