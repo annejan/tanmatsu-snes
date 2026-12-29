@@ -1,12 +1,12 @@
 # Changes
 
-## 0.3.0 (not released)
+## 0.3.0 (2026-12-29)
 
 A menu, and Save and Load by hand. The battery saves and the save states of
 0.2.1 are read as they are.
 
-**Nobody has played this version by hand.** What was tested, and what was
-not, is at the end of this section.
+**Nobody had played this version by hand when it was released.** What was
+tested, and what was not, is at the end of this section.
 
 - The menu is the port kit's `tpk_menu`, the one that all the emulators get:
   by the badge's keys, by a gamepad and by a mouse. The power button opens
@@ -49,7 +49,18 @@ not, is at the end of this section.
   (`test.snes`, with its files in `/snes-test`) and plays a script by itself;
   `hosttest/run.sh` runs the tests on the PC.
 
-Tested, on the PC only:
+Tested on a Tanmatsu, by a script with nobody there (2026-12-29, the test
+build, one free homebrew game, three starts of the app, 89 s): all 33 limits
+of `tools/check-record.py` were met.
+
+- No late refresh of the panel in 2598 while the game ran and in 997 in the
+  menu; no sound underrun while the menu showed.
+- Save in the menu took 466 ms, Load 65 ms. After Load, F3 and a new start the
+  machine had the same RAM and video RAM as at the save.
+- Volume, Picture and the slot were kept over two new starts.
+- The test build has the speaker silent, and it presses the keys itself.
+
+Tested on the PC only:
 
 - Save states: 18 states that version 0.2.1's own code wrote (nine free
   homebrew ROMs, with the sizes of the PC and with the sizes of the badge)
@@ -69,11 +80,9 @@ Tested, on the PC only:
 
 Not tested:
 
-- **Nothing of this version ran on a badge when this was written**: not the
-  menu, not the picture, not the sound, not a save on a real card. The test
-  build's script (`components/snes/port/testplay.c`) is the first thing to
-  run there; `tools/check-record.py` reads its record.
-- Nobody played a game with it.
+- A game played by hand, a real gamepad or mouse, the sound by ear, and how the
+  three choices of Picture look on the panel.
+- On the badge: a state or a battery save of 0.2.1.
 - A second game in one run of the app: "Other game" starts the app again,
   as Esc did in 0.2.1.
 - The Konsool.

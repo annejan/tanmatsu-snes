@@ -27,12 +27,12 @@ to 20). Battery saves work. Save states work too, except in games with an
 expansion chip (see below). The Konsool is not tested. All of that is what
 version 0.2.1 did on the badge.
 
-Version 0.3.0 adds a menu, and Save and Load by hand. **Nobody has played
-0.3.0 by hand**, and when this was written nothing of it had run on a badge:
-its tests ran on the PC (`CHANGELOG.md` says which). FILL IN after the test
-build's run on the badge, and after a play by hand.
+Version 0.3.0 adds a menu, and Save and Load by hand. Its test build ran by
+itself on a Tanmatsu on 2026-12-29 and met all of its 33 limits; the other
+tests ran on the PC (`CHANGELOG.md` says which). **When this was written
+nobody had played 0.3.0 by hand.**
 
-Release: [v0.2.1](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.2.1).
+Release: [v0.3.0](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.3.0).
 In the Tanmatsu app repository since pull request
 [#256](https://github.com/Nicolai-Electronics/app-repository/pull/256) (0.2.0).
 
