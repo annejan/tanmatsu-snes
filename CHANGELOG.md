@@ -5,9 +5,6 @@
 The port kit at version 0.3.1. The saves, the states and the settings are as
 in 0.3.0.
 
-**This version did not run on a badge when it was written.** What was
-tested, and what was not, is at the end of this section.
-
 - **A short press of a gamepad's button and a click of the mouse are no
   longer lost in the menu and in the list of files.** A press that began
   and ended while the app read a folder or drew a page was gone before, and
@@ -21,8 +18,9 @@ tested, and what was not, is at the end of this section.
 
 Tested:
 
-- By hand on a Tanmatsu, by the owner on 2026-12-30, in the Mega Drive app
-  with the same port kit, not in this app: two quick taps of the gamepad
+- By hand on a Tanmatsu, by the owner on 2026-12-30, this version: quick taps
+  and clicks while the list of games loads, and a game. No fault was named.
+- The same port kit by hand in the Mega Drive app: two quick taps of the gamepad
   while a folder loads, the menu opened with a button held, back to the
   game, and a click of the mouse. All four were good; about the last:
   "works great".
@@ -33,10 +31,9 @@ Tested:
 
 Not tested:
 
-- This version on a badge, by hand or by script.
 - A gamepad with twelve buttons in Sony's order: on the PC only, by the
   kit's test.
-- What 0.3.0 lists as not tested was not tested for this version either.
+- The sound was not judged on its own, and the Konsool was not tried.
 
 ## 0.3.0 (2026-12-29)
 
