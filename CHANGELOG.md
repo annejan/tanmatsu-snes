@@ -1,5 +1,43 @@
 # Changes
 
+## 0.3.1 (2026-12-30)
+
+The port kit at version 0.3.1. The saves, the states and the settings are as
+in 0.3.0.
+
+**This version did not run on a badge when it was written.** What was
+tested, and what was not, is at the end of this section.
+
+- **A short press of a gamepad's button and a click of the mouse are no
+  longer lost in the menu and in the list of files.** A press that began
+  and ended while the app read a folder or drew a page was gone before, and
+  one that was still held then did nothing.
+- A gamepad that numbers its twelve buttons in Sony's order, such as a
+  Logitech F310 in its D mode, has the right names for its buttons now, in
+  the menu and in a game. Every other gamepad is read as before.
+- The licence file names the motion sensor's driver bmi270 (Nicolai
+  Electronics and Bosch Sensortec, BSD-3-Clause), which the board support
+  puts into every app, with its notice.
+
+Tested:
+
+- By hand on a Tanmatsu, by the owner on 2026-12-30, in the Mega Drive app
+  with the same port kit, not in this app: two quick taps of the gamepad
+  while a folder loads, the menu opened with a button held, back to the
+  game, and a click of the mouse. All four were good; about the last:
+  "works great".
+- On the PC: the kit's own test plays short presses and clicks through its
+  real USB code and its real menu, with this app's copies of the board
+  support and the USB decoder. All of this app's own tests
+  (`hosttest/run.sh`).
+
+Not tested:
+
+- This version on a badge, by hand or by script.
+- A gamepad with twelve buttons in Sony's order: on the PC only, by the
+  kit's test.
+- What 0.3.0 lists as not tested was not tested for this version either.
+
 ## 0.3.0 (2026-12-29)
 
 A menu, and Save and Load by hand. The battery saves and the save states of

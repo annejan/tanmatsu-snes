@@ -16,7 +16,7 @@ else
 APP_SLUG ?= com.annejan.snes
 APP_TITLE ?= Super Nintendo
 endif
-APP_REVISION ?= 4
+APP_REVISION ?= 5
 APP_DIR ?= /int/apps/$(APP_SLUG)
 
 # Build parameters

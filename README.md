@@ -32,6 +32,10 @@ itself on a Tanmatsu on 2026-12-29 and met all of its 33 limits; the other
 tests ran on the PC (`CHANGELOG.md` says which). **When this was written
 nobody had played 0.3.0 by hand.**
 
+Version 0.3.1 has the port kit at 0.3.1: a short press of a gamepad's button
+and a click of the mouse are no longer lost in the menu. It was tested on
+the PC only; the owner tried the same kit by hand in the Mega Drive app.
+
 Release: [v0.3.0](https://github.com/annejan/tanmatsu-snes/releases/tag/v0.3.0).
 In the Tanmatsu app repository since pull request
 [#256](https://github.com/Nicolai-Electronics/app-repository/pull/256) (0.2.0).
